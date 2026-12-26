@@ -10,8 +10,10 @@ import com.spotwave.core.service.VoucherOrderService;
 import com.spotwave.core.service.VoucherReconcileLogService;
 import com.spotwave.parameter.dto.OrderCancelDto;
 import com.spotwave.parameter.dto.OrderQueryDto;
+import com.spotwave.parameter.dto.PaymentCallbackDto;
 import com.spotwave.parameter.dto.ReconcileLogQueryDto;
 import com.spotwave.parameter.dto.SeckillOrderDto;
+import com.spotwave.parameter.vo.OrderPaymentVo;
 import com.spotwave.parameter.vo.OrderRouterVo;
 import com.spotwave.parameter.vo.OrderStatusVo;
 import com.spotwave.parameter.vo.ReconcileLogVo;
@@ -110,6 +112,28 @@ public class VoucherOrderController {
     @PostMapping("/cancel")
     public ApiResult<VoucherOrderVo> cancelOrder(@Valid @RequestBody OrderCancelDto dto) {
         return ApiResult.ok(voucherOrderService.cancelOrder(UserHolder.getUserId(), dto));
+    }
+
+    @Operation(summary = "支付网关回调接口(HMAC-SHA256验签 + 幂等 + CAS UNPAID->PAID)")
+    @PostMapping("/pay/callback")
+    public ApiResult<OrderPaymentVo> paymentCallback(@Valid @RequestBody PaymentCallbackDto dto) {
+        return ApiResult.ok(voucherOrderService.handlePaymentCallback(dto));
+    }
+
+    @Operation(summary = "模拟完成订单支付(自动签名触发回调状态机)")
+    @PostMapping("/pay/simulate/{orderId}")
+    public ApiResult<OrderPaymentVo> simulatePay(
+            @PathVariable("orderId") Long orderId,
+            @RequestParam(value = "payType", defaultValue = "1") Integer payType) {
+        return ApiResult.ok(voucherOrderService.simulatePayOrder(UserHolder.getUserId(), orderId, payType));
+    }
+
+    @Operation(summary = "已支付订单退款(CAS PAID->REFUNDED + 库存回补 + 唤醒到券订阅)")
+    @PostMapping("/refund/{orderId}")
+    public ApiResult<VoucherOrderVo> refundOrder(
+            @PathVariable("orderId") Long orderId,
+            @RequestParam(value = "reason", required = false) String reason) {
+        return ApiResult.ok(voucherOrderService.refundOrder(UserHolder.getUserId(), orderId, reason));
     }
 
     @Operation(summary = "分页查询秒杀库存对账流水(tb_voucher_reconcile_log)")

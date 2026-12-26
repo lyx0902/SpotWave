@@ -1,5 +1,6 @@
 package com.spotwave.core.service;
 
+import com.alibaba.fastjson2.JSON;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.spotwave.common.constant.LockConstants;
 import com.spotwave.common.constant.RepeatExecuteLimitConstants;
@@ -13,6 +14,8 @@ import com.spotwave.common.exception.BaseException;
 import com.spotwave.common.util.DateUtils;
 import com.spotwave.core.cache.SeckillVoucherCacheValue;
 import com.spotwave.core.cache.SeckillVoucherLocalCache;
+import com.spotwave.core.config.OrderTimeoutProperties;
+import com.spotwave.core.delay.OrderTimeoutCloseConsumerTask;
 import com.spotwave.core.entity.RollbackFailureLog;
 import com.spotwave.core.entity.SeckillVoucher;
 import com.spotwave.core.entity.Voucher;
@@ -29,7 +32,10 @@ import com.spotwave.idgen.core.SnowflakeIdGenerator;
 import com.spotwave.mq.common.message.MessageExtend;
 import com.spotwave.parameter.dto.OrderCancelDto;
 import com.spotwave.parameter.dto.OrderQueryDto;
+import com.spotwave.parameter.dto.OrderTimeoutMessageDto;
+import com.spotwave.parameter.dto.PaymentCallbackDto;
 import com.spotwave.parameter.dto.SeckillOrderDto;
+import com.spotwave.parameter.vo.OrderPaymentVo;
 import com.spotwave.parameter.vo.OrderRouterVo;
 import com.spotwave.parameter.vo.OrderStatusVo;
 import com.spotwave.parameter.vo.SeckillAccessTokenVo;
@@ -44,8 +50,11 @@ import com.spotwave.redis.ratelimit.enums.RateLimitDimension;
 import com.spotwave.redis.ratelimit.model.RateLimitContext;
 import com.spotwave.redis.ratelimit.model.RateLimitDecision;
 import com.spotwave.redisson.common.enums.LockType;
+import com.spotwave.redisson.delay.core.DelayQueueContext;
 import com.spotwave.redisson.lock.core.ServiceLockTool;
 import com.spotwave.redisson.repeat.annotation.RepeatExecuteLimit;
+import cn.hutool.crypto.digest.HMac;
+import cn.hutool.crypto.digest.HmacAlgorithm;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -94,10 +103,24 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
     private final ObjectProvider<SeckillAccessTokenService> accessTokenServiceProvider;
     private final ObjectProvider<ServiceLockTool> serviceLockToolProvider;
     private SpotWaveMetrics spotWaveMetrics;
+    private OrderTimeoutProperties orderTimeoutProperties = new OrderTimeoutProperties();
+    private DelayQueueContext delayQueueContext;
 
     @Autowired(required = false)
     public void setSpotWaveMetrics(SpotWaveMetrics spotWaveMetrics) {
         this.spotWaveMetrics = spotWaveMetrics;
+    }
+
+    @Autowired(required = false)
+    public void setOrderTimeoutProperties(OrderTimeoutProperties orderTimeoutProperties) {
+        if (orderTimeoutProperties != null) {
+            this.orderTimeoutProperties = orderTimeoutProperties;
+        }
+    }
+
+    @Autowired(required = false)
+    public void setDelayQueueContext(DelayQueueContext delayQueueContext) {
+        this.delayQueueContext = delayQueueContext;
     }
 
     private final DefaultRedisScript<List> seckillScript;
@@ -325,6 +348,240 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
         if (msg.getShopId() != null) {
             shopTopBuyerService.recordPurchase(msg.getShopId(), msg.getUserId());
         }
+
+        enqueueOrderTimeoutCloseTask(msg);
+    }
+
+    /**
+     * Enqueues a 15-minute delayed auto-close task into the partitioned Redisson delay queue (U2).
+     */
+    public void enqueueOrderTimeoutCloseTask(SeckillOrderMessage msg) {
+        if (orderTimeoutProperties == null || !orderTimeoutProperties.isEnabled() || delayQueueContext == null) {
+            return;
+        }
+        OrderTimeoutMessageDto timeoutPayload = OrderTimeoutMessageDto.builder()
+                .orderId(msg.getOrderId())
+                .userId(msg.getUserId())
+                .voucherId(msg.getVoucherId())
+                .shopId(msg.getShopId())
+                .traceId(msg.getTraceId())
+                .createdAtEpochMs(System.currentTimeMillis())
+                .build();
+        long delayMinutes = Math.max(1L, orderTimeoutProperties.getTimeoutMinutes());
+        delayQueueContext.sendMessage(
+                OrderTimeoutCloseConsumerTask.TOPIC,
+                String.valueOf(msg.getOrderId()),
+                JSON.toJSONString(timeoutPayload),
+                delayMinutes,
+                TimeUnit.MINUTES
+        );
+    }
+
+    /**
+     * Computes deterministic HMAC-SHA256 signature for payment callback payloads.
+     */
+    public String computePaymentSignature(PaymentCallbackDto dto) {
+        String secret = orderTimeoutProperties == null
+                ? "spotwave-pay-hmac-secret-2026"
+                : orderTimeoutProperties.getPaymentCallbackSecret();
+        String canonical = dto.getOrderId() + "|" + dto.getPayType() + "|"
+                + dto.getPayTradeNo() + "|" + dto.getPayAmount() + "|"
+                + dto.getTimestamp() + "|" + dto.getNonce();
+        return new HMac(HmacAlgorithm.HmacSHA256, secret.getBytes()).digestHex(canonical);
+    }
+
+    /**
+     * Handles signed payment gateway callbacks idempotently using MySQL CAS {@code UNPAID(1) -> PAID(2)}.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public OrderPaymentVo handlePaymentCallback(PaymentCallbackDto dto) {
+        String expectedSig = computePaymentSignature(dto);
+        if (!expectedSig.equalsIgnoreCase(dto.getSignature())) {
+            throw new BaseException(BaseCode.FORBIDDEN, "支付回调验签失败");
+        }
+        long skewSec = Math.abs(DateUtils.currentEpochSecond() - dto.getTimestamp());
+        long maxSkew = orderTimeoutProperties == null ? 300L : orderTimeoutProperties.getMaxCallbackSkewSeconds();
+        if (maxSkew > 0 && skewSec > maxSkew) {
+            throw new BaseException(BaseCode.PARAMETER_ERROR, "支付回调时间戳超出允许偏移窗口");
+        }
+
+        VoucherOrderRouter router = orderRouterService.findByOrderId(dto.getOrderId());
+        if (router == null) {
+            throw new BaseException(BaseCode.ORDER_NOT_EXIST);
+        }
+        VoucherOrder order = findShardedOrder(dto.getOrderId(), router.getUserId(), router.getVoucherId());
+        if (order == null) {
+            throw new BaseException(BaseCode.ORDER_NOT_EXIST);
+        }
+
+        OrderStatus current = OrderStatus.fromCode(order.getStatus());
+        // Idempotent replay when already settled
+        if (current == OrderStatus.PAID) {
+            return OrderPaymentVo.builder()
+                    .orderId(order.getId())
+                    .status(OrderStatus.PAID.getCode())
+                    .statusDesc(OrderStatus.PAID.getDesc())
+                    .payTradeNo(order.getPayTradeNo() == null || order.getPayTradeNo().isBlank() ? dto.getPayTradeNo() : order.getPayTradeNo())
+                    .idempotentReplay(Boolean.TRUE)
+                    .payTime(order.getPayTime())
+                    .build();
+        }
+        if (current == null || !current.canTransitionTo(OrderStatus.PAID)) {
+            throw new BaseException(BaseCode.ORDER_STATUS_INVALID, "订单当前状态[" + (current == null ? order.getStatus() : current.getDesc()) + "]不可支付");
+        }
+
+        LocalDateTime payTime = LocalDateTime.now();
+        int affected = baseMapper.casPayOrder(
+                order.getId(), order.getUserId(), order.getVoucherId(),
+                OrderStatus.UNPAID.getCode(), OrderStatus.PAID.getCode(),
+                dto.getPayType(), dto.getPayTradeNo(), payTime
+        );
+        if (affected != 1) {
+            throw new BaseException(BaseCode.CONFLICT, "支付与关单发生并发冲突，CAS 状态更新未生效");
+        }
+
+        savePollingStatus(order.getId(), order.getVoucherId(), "CONFIRMED",
+                OrderStatus.PAID.getCode(), "订单支付成功", true);
+
+        return OrderPaymentVo.builder()
+                .orderId(order.getId())
+                .status(OrderStatus.PAID.getCode())
+                .statusDesc(OrderStatus.PAID.getDesc())
+                .payTradeNo(dto.getPayTradeNo())
+                .idempotentReplay(Boolean.FALSE)
+                .payTime(payTime)
+                .build();
+    }
+
+    /**
+     * Convenience endpoint simulating a signed payment callback for local verification and UI testing.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public OrderPaymentVo simulatePayOrder(Long currentUserId, Long orderId, Integer payType) {
+        VoucherOrderRouter router = orderRouterService.findByOrderId(orderId);
+        if (router == null) {
+            throw new BaseException(BaseCode.ORDER_NOT_EXIST);
+        }
+        if (currentUserId != null && !currentUserId.equals(router.getUserId())) {
+            throw new BaseException(BaseCode.FORBIDDEN, "无权支付他人订单");
+        }
+        Voucher voucher = voucherMapper.selectById(router.getVoucherId());
+        PaymentCallbackDto callback = PaymentCallbackDto.builder()
+                .orderId(orderId)
+                .payType(payType == null ? 1 : payType)
+                .payTradeNo("SWPAY-" + orderId + "-" + UUID.randomUUID().toString().substring(0, 8))
+                .payAmount(voucher == null ? 0L : voucher.getPayValue())
+                .timestamp(DateUtils.currentEpochSecond())
+                .nonce(UUID.randomUUID().toString().replace("-", "").substring(0, 12))
+                .build();
+        callback.setSignature(computePaymentSignature(callback));
+        return handlePaymentCallback(callback);
+    }
+
+    /**
+     * Automatically closes an expired unpaid order using strict CAS {@code UNPAID(1) -> TIMEOUT_CLOSED(4)},
+     * restores DB & Redis stock + one-per-user eligibility, and wakes up restock subscribers.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public boolean closeTimeoutOrder(Long orderId, Long userId, Long voucherId, String traceId) {
+        VoucherOrder order = findShardedOrder(orderId, userId, voucherId);
+        if (order == null) {
+            return false;
+        }
+        OrderStatus current = OrderStatus.fromCode(order.getStatus());
+        if (current != OrderStatus.UNPAID || !current.canTransitionTo(OrderStatus.TIMEOUT_CLOSED)) {
+            return false;
+        }
+        int affected = baseMapper.casCloseOrder(
+                orderId, userId, voucherId,
+                OrderStatus.UNPAID.getCode(), OrderStatus.TIMEOUT_CLOSED.getCode(),
+                LocalDateTime.now()
+        );
+        if (affected != 1) {
+            log.info("Skipped timeout close due to concurrent state transition (CAS affected=0): orderId={}", orderId);
+            return false;
+        }
+
+        restoreInventoryAndNotify(orderId, userId, voucherId,
+                traceId == null ? "timeout-" + orderId : traceId,
+                BusinessType.ORDER_TIMEOUT, "15分钟超时未支付自动关单并回补库存", "ORDER_TIMEOUT_CLOSE");
+        savePollingStatus(orderId, voucherId, "TIMEOUT_CLOSED",
+                OrderStatus.TIMEOUT_CLOSED.getCode(), "订单超时未支付已自动关闭", false);
+        return true;
+    }
+
+    /**
+     * Refunds a PAID order via strict CAS {@code PAID(2) -> REFUNDED(5)}, restoring stock and waking subscribers.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public VoucherOrderVo refundOrder(Long currentUserId, Long orderId, String reason) {
+        VoucherOrderRouter router = orderRouterService.findByOrderId(orderId);
+        if (router == null) {
+            throw new BaseException(BaseCode.ORDER_NOT_EXIST);
+        }
+        if (currentUserId != null && !currentUserId.equals(router.getUserId())) {
+            throw new BaseException(BaseCode.FORBIDDEN, "无权退款他人订单");
+        }
+        VoucherOrder order = findShardedOrder(orderId, router.getUserId(), router.getVoucherId());
+        if (order == null) {
+            throw new BaseException(BaseCode.ORDER_NOT_EXIST);
+        }
+        OrderStatus current = OrderStatus.fromCode(order.getStatus());
+        if (current == null || !current.canTransitionTo(OrderStatus.REFUNDED)) {
+            throw new BaseException(BaseCode.ORDER_STATUS_INVALID, "仅已支付订单支持申请退款");
+        }
+        LocalDateTime refundTime = LocalDateTime.now();
+        int affected = baseMapper.casRefundOrder(
+                order.getId(), order.getUserId(), order.getVoucherId(),
+                OrderStatus.PAID.getCode(), OrderStatus.REFUNDED.getCode(), refundTime
+        );
+        if (affected != 1) {
+            throw new BaseException(BaseCode.CONFLICT, "退款状态更新冲突，请刷新重试");
+        }
+        order.setStatus(OrderStatus.REFUNDED.getCode());
+        order.setRefundTime(refundTime);
+
+        String traceId = "refund-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        restoreInventoryAndNotify(order.getId(), order.getUserId(), order.getVoucherId(), traceId,
+                BusinessType.ORDER_CANCEL, reason == null ? "用户申请退款并回补库存" : reason, "ORDER_REFUND");
+        return toOrderVo(order);
+    }
+
+    protected VoucherOrder findShardedOrder(Long orderId, Long userId, Long voucherId) {
+        return lambdaQuery()
+                .eq(VoucherOrder::getId, orderId)
+                .eq(VoucherOrder::getUserId, userId)
+                .eq(VoucherOrder::getVoucherId, voucherId)
+                .one();
+    }
+
+    private void restoreInventoryAndNotify(Long orderId,
+                                           Long userId,
+                                           Long voucherId,
+                                           String traceId,
+                                           BusinessType businessType,
+                                           String remark,
+                                           String wakeupSource) {
+        seckillVoucherMapper.restoreStock(voucherId, 1);
+        try {
+            executeRollbackLua(voucherId, userId, orderId, traceId, SeckillOrderOperate.CANCEL_RESTORE);
+        } catch (Exception ex) {
+            RollbackFailureLog fail = rollbackFailureLogService.recordFailure(
+                    orderId, userId, voucherId, traceId,
+                    SeckillOrderOperate.CANCEL_RESTORE, ex.getMessage(), Map.of("source", wakeupSource)
+            );
+            rollbackAlertService.notifyRollbackFailure(fail, SeckillOrderOperate.CANCEL_RESTORE);
+        }
+        reconcileLogService.recordLog(
+                orderId, userId, voucherId, "", 0, 1, 0, traceId,
+                LogType.CANCEL_RESTORE, businessType, ReconciliationStatus.MATCHED, remark
+        );
+        localCache.evict(voucherId);
+        Voucher voucher = voucherMapper.selectById(voucherId);
+        cacheInvalidateProducer.broadcastVoucherEvict(
+                voucherId, voucher == null ? null : voucher.getShopId(), wakeupSource, userId
+        );
+        autoIssueVoucherService.notifySubscribersOnStockAvailable(voucherId, 1, wakeupSource);
     }
 
     /**
@@ -479,51 +736,29 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
             throw new BaseException(BaseCode.ORDER_NOT_EXIST);
         }
         OrderStatus currentStatus = OrderStatus.fromCode(order.getStatus());
-        if (currentStatus == null || !currentStatus.canCancel()) {
+        if (currentStatus == null || !currentStatus.canTransitionTo(OrderStatus.CANCELLED)) {
             throw new BaseException(BaseCode.ORDER_STATUS_INVALID, "当前订单状态不可取消");
         }
 
+        LocalDateTime now = LocalDateTime.now();
+        int affected = baseMapper.casCloseOrder(
+                order.getId(), order.getUserId(), order.getVoucherId(),
+                currentStatus.getCode(), OrderStatus.CANCELLED.getCode(), now
+        );
+        if (affected != 1) {
+            throw new BaseException(BaseCode.CONFLICT, "取消订单发生并发状态冲突，请刷新后重试");
+        }
         order.setStatus(OrderStatus.CANCELLED.getCode());
-        order.setUpdateTime(LocalDateTime.now());
-        lambdaUpdate()
-                .set(VoucherOrder::getStatus, OrderStatus.CANCELLED.getCode())
-                .set(VoucherOrder::getUpdateTime, order.getUpdateTime())
-                .eq(VoucherOrder::getId, order.getId())
-                .eq(VoucherOrder::getUserId, order.getUserId())
-                .eq(VoucherOrder::getVoucherId, order.getVoucherId())
-                .update();
-
-        seckillVoucherMapper.restoreStock(order.getVoucherId(), 1);
+        order.setCloseTime(now);
+        order.setUpdateTime(now);
 
         String traceId = "cancel-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        try {
-            executeRollbackLua(order.getVoucherId(), order.getUserId(), order.getId(),
-                    traceId, SeckillOrderOperate.CANCEL_RESTORE);
-        } catch (Exception ex) {
-            RollbackFailureLog fail = rollbackFailureLogService.recordFailure(
-                    order.getId(), order.getUserId(), order.getVoucherId(), traceId,
-                    SeckillOrderOperate.CANCEL_RESTORE, ex.getMessage(), Map.of("reason", "order_cancel_redis_restore")
-            );
-            rollbackAlertService.notifyRollbackFailure(fail, SeckillOrderOperate.CANCEL_RESTORE);
-        }
-
-        reconcileLogService.recordLog(
-                order.getId(), order.getUserId(), order.getVoucherId(), "",
-                0, 1, 0, traceId,
-                LogType.CANCEL_RESTORE, BusinessType.ORDER_CANCEL, ReconciliationStatus.MATCHED,
-                dto.getReason() == null ? "用户主动取消订单并释放库存" : dto.getReason()
-        );
-
-        localCache.evict(order.getVoucherId());
-        Voucher voucher = voucherMapper.selectById(order.getVoucherId());
-        cacheInvalidateProducer.broadcastVoucherEvict(
-                order.getVoucherId(), voucher == null ? null : voucher.getShopId(), "ORDER_CANCEL", currentUserId
-        );
+        restoreInventoryAndNotify(order.getId(), order.getUserId(), order.getVoucherId(), traceId,
+                BusinessType.ORDER_CANCEL,
+                dto.getReason() == null ? "用户主动取消订单并释放库存" : dto.getReason(),
+                "ORDER_CANCEL");
         savePollingStatus(order.getId(), order.getVoucherId(), "CANCELLED",
                 OrderStatus.CANCELLED.getCode(), "订单已取消", false);
-
-        // Wake up sold-out restock subscribers immediately
-        autoIssueVoucherService.notifySubscribersOnStockAvailable(order.getVoucherId(), 1, "ORDER_CANCEL");
         return toOrderVo(order);
     }
 

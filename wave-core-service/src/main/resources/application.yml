@@ -48,6 +48,11 @@ mybatis-plus:
 spotwave:
   observability:
     enabled: true
+  order-timeout:
+    enabled: true
+    timeout-minutes: 15
+    payment-callback-secret: ${SPOTWAVE_PAY_CALLBACK_SECRET:spotwave-pay-hmac-secret-2026}
+    max-callback-skew-seconds: 300
   upload:
     base-dir: ${SPOTWAVE_UPLOAD_DIR:./uploads}
     url-prefix: /uploads

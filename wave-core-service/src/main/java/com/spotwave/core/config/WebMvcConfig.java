@@ -50,6 +50,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
                         "/voucher/list/**",
                         "/voucher/detail/**",
                         "/voucher/top-buyers/**",
+                        "/voucher-order/pay/callback",
                         "/upload/**",
                         "/uploads/**",
                         "/test/**",
