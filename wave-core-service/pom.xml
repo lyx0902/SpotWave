@@ -60,6 +60,10 @@
             <groupId>com.spotwave</groupId>
             <artifactId>wave-mq-consumer-framework</artifactId>
         </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-ai</artifactId>
+        </dependency>
 
         <!-- ORM, Database & Cache -->
         <dependency>

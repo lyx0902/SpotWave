@@ -63,3 +63,10 @@ export const uploadBlogImage = (file) => {
     headers: { 'Content-Type': 'multipart/form-data' }
   })
 }
+
+// ---- Hybrid Search (U5) & AI Assistant (U6) ----
+export const hybridSearchShops = (data) => request.post('/search/shops', data)
+export const hybridSearchBlogs = (data) => request.post('/search/blogs', data)
+export const sendAiChat = (data) => request.post('/ai/chat', data)
+export const fetchAiHistory = (sessionId) => request.get(`/ai/history/${sessionId}`)
+export const clearAiHistory = (sessionId) => request.delete(`/ai/history/${sessionId}`)

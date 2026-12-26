@@ -67,6 +67,18 @@ spotwave:
       shop-index: spotwave_shop
       blog-index: spotwave_blog
       sync-topic: spotwave-search-sync
+  ai:
+    enabled: ${SPOTWAVE_AI_ENABLED:true}
+    provider: ${SPOTWAVE_AI_PROVIDER:deepseek}
+    base-url: ${SPOTWAVE_AI_BASE_URL:}
+    api-key: ${SPOTWAVE_AI_API_KEY:}
+    chat-model: ${SPOTWAVE_AI_MODEL:}
+    embedding-model: ${SPOTWAVE_AI_EMBEDDING_MODEL:}
+    max-history-rounds: 6
+    memory-ttl-minutes: 120
+    user-rate-limit-per-minute: 20
+    rag-top-k: 4
+    timeout-seconds: 20
   upload:
     base-dir: ${SPOTWAVE_UPLOAD_DIR:./uploads}
     url-prefix: /uploads

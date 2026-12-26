@@ -35,6 +35,8 @@
     <main class="sw-main">
       <router-view />
     </main>
+
+    <AiAssistantWidget />
   </div>
 </template>
 
@@ -43,6 +45,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { logoutUser } from '@/api'
+import AiAssistantWidget from '@/components/AiAssistantWidget.vue'
 
 const router = useRouter()
 const userStore = useUserStore()

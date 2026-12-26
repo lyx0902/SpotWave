@@ -52,7 +52,11 @@ public enum RedisKeyManage {
     RATE_LIMIT_VIOLATION("ratelimit:violation:%s:%s", "限流违规计数(dimension,subject)", 10L, TimeUnit.MINUTES),
     MQ_CONSUME_DEDUP("mq:dedup:%s:%s", "Kafka消费幂等去重键(group,messageId)", 24L, TimeUnit.HOURS),
     REPEAT_LIMIT_FLAG("repeat_limit:flag:%s", "防重复提交占位键(key)", 10L, TimeUnit.SECONDS),
-    SNOWFLAKE_SLOT("id_gen:snowflake_slot", "雪花算法工作节点分配槽位", 365L, TimeUnit.DAYS);
+    SNOWFLAKE_SLOT("id_gen:snowflake_slot", "雪花算法工作节点分配槽位", 365L, TimeUnit.DAYS),
+
+    // AI Assistant (U6)
+    AI_CONVERSATION_MEMORY("ai:memory:%s:%s", "AI助手多轮对话记忆(userId,sessionId)", 120L, TimeUnit.MINUTES),
+    AI_RAG_BLOG_VECTORS("ai:rag:blogs", "AI探店笔记向量库Hash", 30L, TimeUnit.DAYS);
 
     private final String pattern;
     private final String description;

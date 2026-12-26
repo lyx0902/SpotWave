@@ -19,6 +19,7 @@
         <module>wave-redis-tool-framework</module>
         <module>wave-redisson-framework</module>
         <module>wave-mq-framework</module>
+        <module>wave-ai</module>
         <module>wave-core-service</module>
     </modules>
 
@@ -136,6 +137,11 @@
             <dependency>
                 <groupId>com.spotwave</groupId>
                 <artifactId>wave-mq-consumer-framework</artifactId>
+                <version>${spotwave.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.spotwave</groupId>
+                <artifactId>wave-ai</artifactId>
                 <version>${spotwave.version}</version>
             </dependency>
 
