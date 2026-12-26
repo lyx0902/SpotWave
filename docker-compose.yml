@@ -134,8 +134,28 @@ services:
       - ./docker/canal/canal.properties:/home/admin/canal-server/conf/canal.properties:ro
       - ./docker/canal/instance.properties:/home/admin/canal-server/conf/spotwave/instance.properties:ro
 
+  elasticsearch:
+    build:
+      context: ./docker/elasticsearch
+    container_name: spotwave-elasticsearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - spotwave_es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+
 volumes:
   spotwave_mysql_data:
   spotwave_redis_data:
   spotwave_prometheus_data:
   spotwave_grafana_data:
+  spotwave_es_data:
