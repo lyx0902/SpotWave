@@ -60,6 +60,13 @@ spotwave:
     topic: spotwave-canal-binlog
     openresty-evict-enabled: false
     openresty-evict-url: http://127.0.0.1:8080/internal/cache/evict
+  search:
+    es:
+      enabled: ${SPOTWAVE_ES_ENABLED:true}
+      uri: ${SPOTWAVE_ES_URI:http://127.0.0.1:9200}
+      shop-index: spotwave_shop
+      blog-index: spotwave_blog
+      sync-topic: spotwave-search-sync
   upload:
     base-dir: ${SPOTWAVE_UPLOAD_DIR:./uploads}
     url-prefix: /uploads

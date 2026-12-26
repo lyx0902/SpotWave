@@ -1,0 +1,21 @@
+{
+  "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0
+  },
+  "mappings": {
+    "properties": {
+      "id": { "type": "long" },
+      "shopId": { "type": "long" },
+      "shopName": { "type": "text", "analyzer": "ik_max_word", "search_analyzer": "ik_smart" },
+      "userId": { "type": "long" },
+      "title": { "type": "text", "analyzer": "ik_max_word", "search_analyzer": "ik_smart" },
+      "content": { "type": "text", "analyzer": "ik_max_word", "search_analyzer": "ik_smart" },
+      "images": { "type": "keyword", "index": false },
+      "location": { "type": "geo_point" },
+      "liked": { "type": "integer" },
+      "comments": { "type": "integer" },
+      "createTimeEpochMs": { "type": "long" }
+    }
+  }
+}

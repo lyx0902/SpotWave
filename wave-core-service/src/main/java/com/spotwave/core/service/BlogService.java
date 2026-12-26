@@ -9,6 +9,7 @@ import com.spotwave.core.context.UserHolder;
 import com.spotwave.core.entity.Blog;
 import com.spotwave.core.entity.User;
 import com.spotwave.core.mapper.BlogMapper;
+import com.spotwave.core.search.SearchSyncProducer;
 import com.spotwave.parameter.dto.BlogCreateDto;
 import com.spotwave.parameter.dto.UserDto;
 import com.spotwave.parameter.vo.ScrollResultVo;
@@ -16,6 +17,7 @@ import com.spotwave.redis.core.RedisCache;
 import com.spotwave.redis.core.RedisKeyBuild;
 import com.spotwave.redis.core.RedisKeyManage;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +41,12 @@ public class BlogService extends ServiceImpl<BlogMapper, Blog> {
     private final UserService userService;
     private final UserInfoService userInfoService;
     private final FollowService followService;
+    private SearchSyncProducer searchSyncProducer;
+
+    @Autowired(required = false)
+    public void setSearchSyncProducer(SearchSyncProducer searchSyncProducer) {
+        this.searchSyncProducer = searchSyncProducer;
+    }
 
     @Transactional(rollbackFor = Exception.class)
     public Long saveBlog(Long userId, BlogCreateDto dto) {
@@ -60,6 +68,9 @@ public class BlogService extends ServiceImpl<BlogMapper, Blog> {
         for (Long followerId : followers) {
             RedisKeyBuild feedKey = RedisKeyBuild.createRedisKey(RedisKeyManage.FEED_INBOX, followerId);
             redisCache.zAdd(feedKey, String.valueOf(blog.getId()), score);
+        }
+        if (searchSyncProducer != null) {
+            searchSyncProducer.emitUpsert("BLOG", blog.getId());
         }
         return blog.getId();
     }

@@ -15,6 +15,7 @@ import com.spotwave.core.cache.LogicalExpireData;
 import com.spotwave.core.entity.Shop;
 import com.spotwave.core.mapper.ShopMapper;
 import com.spotwave.core.observability.SpotWaveMetrics;
+import com.spotwave.core.search.SearchSyncProducer;
 import com.spotwave.redis.core.RedisCache;
 import com.spotwave.redis.core.RedisKeyBuild;
 import com.spotwave.redis.core.RedisKeyManage;
@@ -62,10 +63,16 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
     private final ObjectProvider<BloomFilterRegistry> bloomFilterRegistryProvider;
     private final ObjectProvider<ServiceLockTool> serviceLockToolProvider;
     private SpotWaveMetrics spotWaveMetrics;
+    private SearchSyncProducer searchSyncProducer;
 
     @Autowired(required = false)
     public void setSpotWaveMetrics(SpotWaveMetrics spotWaveMetrics) {
         this.spotWaveMetrics = spotWaveMetrics;
+    }
+
+    @Autowired(required = false)
+    public void setSearchSyncProducer(SearchSyncProducer searchSyncProducer) {
+        this.searchSyncProducer = searchSyncProducer;
     }
 
     private final Cache<Long, Shop> localShopCache = Caffeine.newBuilder()
@@ -281,6 +288,9 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
             redisCache.geoAdd(geoKey, new Point(shop.getX(), shop.getY()), String.valueOf(shop.getId()));
         }
         writeShopCache(shop);
+        if (searchSyncProducer != null) {
+            searchSyncProducer.emitUpsert("SHOP", shop.getId());
+        }
         return shop.getId();
     }
 
@@ -292,5 +302,8 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         shop.setUpdateTime(LocalDateTime.now());
         updateById(shop);
         evictShopCache(shop.getId());
+        if (searchSyncProducer != null) {
+            searchSyncProducer.emitUpsert("SHOP", shop.getId());
+        }
     }
 }
