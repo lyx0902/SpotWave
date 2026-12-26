@@ -6,6 +6,9 @@ import com.spotwave.mq.consumer.config.WaveMqConsumerProperties;
 import com.spotwave.redis.core.RedisCache;
 import com.spotwave.redis.core.RedisKeyBuild;
 import com.spotwave.redis.core.RedisKeyManage;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -23,13 +26,26 @@ public abstract class AbstractConsumerHandler<T> {
     private final RedisCache redisCache;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final WaveMqConsumerProperties properties;
+    private volatile MeterRegistry meterRegistry;
 
     protected AbstractConsumerHandler(RedisCache redisCache,
                                       KafkaTemplate<String, String> kafkaTemplate,
                                       WaveMqConsumerProperties properties) {
+        this(redisCache, kafkaTemplate, properties, null);
+    }
+
+    protected AbstractConsumerHandler(RedisCache redisCache,
+                                      KafkaTemplate<String, String> kafkaTemplate,
+                                      WaveMqConsumerProperties properties,
+                                      MeterRegistry meterRegistry) {
         this.redisCache = redisCache;
         this.kafkaTemplate = kafkaTemplate;
         this.properties = properties == null ? new WaveMqConsumerProperties() : properties;
+        this.meterRegistry = meterRegistry;
+    }
+
+    public void setMeterRegistry(MeterRegistry meterRegistry) {
+        this.meterRegistry = meterRegistry;
     }
 
     protected abstract Class<T> payloadType();
@@ -77,12 +93,14 @@ public abstract class AbstractConsumerHandler<T> {
 
         int maxRetries = Math.max(1, properties.getMaxConsumeRetries());
         Exception lastFailure = null;
+        long startNanos = System.nanoTime();
         for (int attempt = 1; attempt <= maxRetries; attempt++) {
             try {
                 doConsume(message);
                 if (redisCache != null) {
                     redisCache.set(dedupKey, "DONE", properties.getDedupTtlSeconds(), TimeUnit.SECONDS);
                 }
+                recordConsumeLatency(record.topic(), "success", System.nanoTime() - startNanos);
                 ackSafely(acknowledgment);
                 return;
             } catch (Exception ex) {
@@ -99,6 +117,7 @@ public abstract class AbstractConsumerHandler<T> {
         if (redisCache != null) {
             redisCache.set(dedupKey, "DLQ", properties.getDedupTtlSeconds(), TimeUnit.SECONDS);
         }
+        recordConsumeLatency(record.topic(), "dlq", System.nanoTime() - startNanos);
         routeToDlq(record.topic(), message, lastFailure);
         onDeadLetter(message, lastFailure);
         ackSafely(acknowledgment);
@@ -115,6 +134,7 @@ public abstract class AbstractConsumerHandler<T> {
     }
 
     private void routeToDlq(String originTopic, MessageExtend<T> message, Exception cause) {
+        incrementDlqCounter(originTopic);
         if (kafkaTemplate == null) {
             return;
         }
@@ -126,6 +146,7 @@ public abstract class AbstractConsumerHandler<T> {
     }
 
     private void routeRawToDlq(String originTopic, String key, String rawPayload, Exception cause) {
+        incrementDlqCounter(originTopic);
         if (kafkaTemplate == null) {
             return;
         }
@@ -134,6 +155,32 @@ public abstract class AbstractConsumerHandler<T> {
                 .putHeader("dlq.originTopic", originTopic)
                 .putHeader("dlq.errorMessage", cause.getMessage());
         kafkaTemplate.send(dlqTopic, key, MessageJsonCodec.serialize(wrapper));
+    }
+
+    private void recordConsumeLatency(String topic, String outcome, long elapsedNanos) {
+        if (meterRegistry == null) {
+            return;
+        }
+        Timer.builder("spotwave_kafka_consume_latency_seconds")
+                .description("SpotWave Kafka message consumption latency")
+                .tag("topic", topic == null ? "unknown" : topic)
+                .tag("group", consumerGroup())
+                .tag("outcome", outcome)
+                .publishPercentileHistogram()
+                .register(meterRegistry)
+                .record(Math.max(0L, elapsedNanos), TimeUnit.NANOSECONDS);
+    }
+
+    private void incrementDlqCounter(String topic) {
+        if (meterRegistry == null) {
+            return;
+        }
+        Counter.builder("spotwave_kafka_dlq_total")
+                .description("Total SpotWave Kafka messages routed to DLQ")
+                .tag("topic", topic == null ? "unknown" : topic)
+                .tag("group", consumerGroup())
+                .register(meterRegistry)
+                .increment();
     }
 
     private void ackSafely(Acknowledgment acknowledgment) {

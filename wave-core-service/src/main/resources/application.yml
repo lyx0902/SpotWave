@@ -46,6 +46,8 @@ mybatis-plus:
     map-underscore-to-camel-case: true
 
 spotwave:
+  observability:
+    enabled: true
   upload:
     base-dir: ${SPOTWAVE_UPLOAD_DIR:./uploads}
     url-prefix: /uploads

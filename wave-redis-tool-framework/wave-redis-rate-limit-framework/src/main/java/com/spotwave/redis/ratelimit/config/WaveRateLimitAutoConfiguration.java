@@ -8,14 +8,17 @@ import com.spotwave.redis.ratelimit.core.SeckillAccessTokenService;
 import com.spotwave.redis.ratelimit.extension.DefaultVipQuotaResolver;
 import com.spotwave.redis.ratelimit.extension.DynamicThresholdProvider;
 import com.spotwave.redis.ratelimit.extension.LoggingRateLimitEventListener;
+import com.spotwave.redis.ratelimit.extension.MetricsRateLimitEventListener;
 import com.spotwave.redis.ratelimit.extension.ProgressivePenaltyPolicy;
 import com.spotwave.redis.ratelimit.extension.RateLimitEventListener;
 import com.spotwave.redis.ratelimit.extension.RateLimitPenaltyPolicy;
 import com.spotwave.redis.ratelimit.extension.VipQuotaResolver;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 
@@ -48,9 +51,17 @@ public class WaveRateLimitAutoConfiguration {
     }
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(name = "loggingRateLimitEventListener")
     public RateLimitEventListener loggingRateLimitEventListener() {
         return new LoggingRateLimitEventListener();
+    }
+
+    @Bean
+    @ConditionalOnBean(MeterRegistry.class)
+    @ConditionalOnMissingBean(name = "metricsRateLimitEventListener")
+    @ConditionalOnProperty(prefix = "spotwave.observability", name = "enabled", havingValue = "true", matchIfMissing = true)
+    public RateLimitEventListener metricsRateLimitEventListener(MeterRegistry meterRegistry) {
+        return new MetricsRateLimitEventListener(meterRegistry);
     }
 
     @Bean

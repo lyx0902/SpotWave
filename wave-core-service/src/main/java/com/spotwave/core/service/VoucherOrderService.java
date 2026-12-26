@@ -24,6 +24,7 @@ import com.spotwave.core.mapper.VoucherOrderMapper;
 import com.spotwave.core.mq.message.SeckillOrderMessage;
 import com.spotwave.core.mq.producer.CacheInvalidateProducer;
 import com.spotwave.core.mq.producer.SeckillOrderProducer;
+import com.spotwave.core.observability.SpotWaveMetrics;
 import com.spotwave.idgen.core.SnowflakeIdGenerator;
 import com.spotwave.mq.common.message.MessageExtend;
 import com.spotwave.parameter.dto.OrderCancelDto;
@@ -47,6 +48,7 @@ import com.spotwave.redisson.lock.core.ServiceLockTool;
 import com.spotwave.redisson.repeat.annotation.RepeatExecuteLimit;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scripting.support.ResourceScriptSource;
@@ -91,6 +93,12 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
     private final ObjectProvider<RateLimitService> rateLimitServiceProvider;
     private final ObjectProvider<SeckillAccessTokenService> accessTokenServiceProvider;
     private final ObjectProvider<ServiceLockTool> serviceLockToolProvider;
+    private SpotWaveMetrics spotWaveMetrics;
+
+    @Autowired(required = false)
+    public void setSpotWaveMetrics(SpotWaveMetrics spotWaveMetrics) {
+        this.spotWaveMetrics = spotWaveMetrics;
+    }
 
     private final DefaultRedisScript<List> seckillScript;
     private final DefaultRedisScript<List> rollbackScript;
@@ -184,6 +192,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
             }
             boolean valid = tokenService.verifyAndConsume(voucherId, userId, submittedToken);
             if (!valid) {
+                recordSeckillMetric("token_invalid");
                 throw new BaseException(BaseCode.SECKILL_ACCESS_TOKEN_INVALID);
             }
         }
@@ -241,6 +250,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
                     SeckillOrderOperate.ROLLBACK_STOCK_AND_USER, "Kafka send failed: " + ex.getMessage());
             throw new BaseException(BaseCode.MQ_SEND_ERROR, "抢购排队拥挤，已自动释放资格，请重试");
         }
+        recordSeckillMetric("success");
         return orderId;
     }
 
@@ -564,8 +574,14 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
             case 1 -> throw new BaseException(BaseCode.VOUCHER_OFF_SHELF);
             case 2 -> throw new BaseException(BaseCode.SECKILL_NOT_STARTED);
             case 3 -> throw new BaseException(BaseCode.SECKILL_ALREADY_ENDED);
-            case 4, 5 -> throw new BaseException(BaseCode.SECKILL_STOCK_NOT_ENOUGH);
-            case 6 -> throw new BaseException(BaseCode.SECKILL_REPEAT_ORDER);
+            case 4, 5 -> {
+                recordSeckillMetric("sold_out");
+                throw new BaseException(BaseCode.SECKILL_STOCK_NOT_ENOUGH);
+            }
+            case 6 -> {
+                recordSeckillMetric("repeat");
+                throw new BaseException(BaseCode.SECKILL_REPEAT_ORDER);
+            }
             default -> throw new BaseException(BaseCode.REDIS_SCRIPT_ERROR, "秒杀脚本返回异常状态码: " + code);
         }
     }
@@ -587,6 +603,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
                 .activityId(voucherId)
                 .build());
         if (!userDecision.isAllowed()) {
+            recordSeckillMetric("rate_limited");
             throw new BaseException(userDecision.isBlacklisted()
                     ? BaseCode.RATE_LIMIT_BLACKLISTED
                     : BaseCode.RATE_LIMIT_EXCEEDED);
@@ -605,7 +622,14 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
                 .activityId(voucherId)
                 .build());
         if (!activityDecision.isAllowed()) {
+            recordSeckillMetric("rate_limited");
             throw new BaseException(BaseCode.RATE_LIMIT_EXCEEDED);
+        }
+    }
+
+    private void recordSeckillMetric(String result) {
+        if (spotWaveMetrics != null) {
+            spotWaveMetrics.recordSeckillRequest(result);
         }
     }
 

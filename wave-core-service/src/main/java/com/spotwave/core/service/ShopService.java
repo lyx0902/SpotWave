@@ -14,6 +14,7 @@ import com.spotwave.common.util.DateUtils;
 import com.spotwave.core.cache.LogicalExpireData;
 import com.spotwave.core.entity.Shop;
 import com.spotwave.core.mapper.ShopMapper;
+import com.spotwave.core.observability.SpotWaveMetrics;
 import com.spotwave.redis.core.RedisCache;
 import com.spotwave.redis.core.RedisKeyBuild;
 import com.spotwave.redis.core.RedisKeyManage;
@@ -23,6 +24,7 @@ import com.spotwave.redisson.lock.core.ServiceLockTool;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.geo.Distance;
 import org.springframework.data.geo.GeoResult;
 import org.springframework.data.geo.GeoResults;
@@ -59,6 +61,12 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
     private final RedisCache redisCache;
     private final ObjectProvider<BloomFilterRegistry> bloomFilterRegistryProvider;
     private final ObjectProvider<ServiceLockTool> serviceLockToolProvider;
+    private SpotWaveMetrics spotWaveMetrics;
+
+    @Autowired(required = false)
+    public void setSpotWaveMetrics(SpotWaveMetrics spotWaveMetrics) {
+        this.spotWaveMetrics = spotWaveMetrics;
+    }
 
     private final Cache<Long, Shop> localShopCache = Caffeine.newBuilder()
             .maximumSize(5_000)
@@ -79,6 +87,7 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         // L1: Caffeine local memory cache
         Shop localHit = localShopCache.getIfPresent(id);
         if (localHit != null) {
+            recordCacheMetric("l1_caffeine");
             return localHit;
         }
 
@@ -87,6 +96,7 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         if (bloomRegistry != null) {
             var shopFilter = bloomRegistry.getOrCreate("shop");
             if (shopFilter.count() > 0 && !shopFilter.contains(String.valueOf(id))) {
+                recordCacheMetric("bloom_reject");
                 throw new BaseException(BaseCode.SHOP_NOT_EXIST);
             }
         }
@@ -94,6 +104,7 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         // L3a: Short-TTL null cache sentinel
         RedisKeyBuild nullKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_NULL, id);
         if (Boolean.TRUE.equals(redisCache.hasKey(nullKey))) {
+            recordCacheMetric("l2_redis");
             throw new BaseException(BaseCode.SHOP_NOT_EXIST);
         }
 
@@ -106,6 +117,7 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
             if (entry != null && entry.getData() != null) {
                 Shop shop = entry.getData();
                 localShopCache.put(id, shop);
+                recordCacheMetric("l2_redis");
                 if (entry.isExpired(DateUtils.currentEpochSecond())) {
                     triggerAsyncRebuild(id);
                 }
@@ -138,6 +150,7 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
             }
         }
 
+        recordCacheMetric("db_fallback");
         Shop shop = getById(id);
         if (shop == null) {
             RedisKeyBuild nullKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_NULL, id);
@@ -179,6 +192,12 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         localShopCache.invalidate(id);
         redisCache.delete(RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_DETAIL, id));
         redisCache.delete(RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_NULL, id));
+    }
+
+    private void recordCacheMetric(String layer) {
+        if (spotWaveMetrics != null) {
+            spotWaveMetrics.recordCacheAccess(layer);
+        }
     }
 
     /**
