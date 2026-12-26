@@ -53,6 +53,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
                         "/voucher-order/pay/callback",
                         "/search/shops",
                         "/search/blogs",
+                        "/ai/chat",
+                        "/ai/history/**",
                         "/upload/**",
                         "/uploads/**",
                         "/test/**",
