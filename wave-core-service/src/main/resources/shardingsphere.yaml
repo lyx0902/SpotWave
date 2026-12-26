@@ -7,7 +7,7 @@ dataSources:
     driverClassName: com.mysql.cj.jdbc.Driver
     jdbcUrl: jdbc:mysql://127.0.0.1:3306/wave_0?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: root
-    password: ${SPOTWAVE_DB_PASSWORD:root}
+    password: root
     maximumPoolSize: 20
     minimumIdle: 5
     connectionTimeout: 30000
@@ -16,7 +16,7 @@ dataSources:
     driverClassName: com.mysql.cj.jdbc.Driver
     jdbcUrl: jdbc:mysql://127.0.0.1:3306/wave_1?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: root
-    password: ${SPOTWAVE_DB_PASSWORD:root}
+    password: root
     maximumPoolSize: 20
     minimumIdle: 5
     connectionTimeout: 30000

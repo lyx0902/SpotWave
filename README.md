@@ -187,7 +187,7 @@ docker compose up -d
 ./docker/healthcheck.ps1
 # 或 ./docker/healthcheck.sh
 ```
-- Grafana 监控大盘：`http://127.0.0.1:3000`（默认 `admin / spotwave123`，已自动加载 **SpotWave Overview**）
+- Grafana 监控大盘：`http://127.0.0.1:3000`（默认 `admin / spotwave`，已自动加载 **SpotWave Overview**）
 - Prometheus：`http://127.0.0.1:9090`
 - OpenResty L0 边缘网关入口：`http://127.0.0.1:8080`
 - Elasticsearch 8（IK 分词）：`http://127.0.0.1:9200`
