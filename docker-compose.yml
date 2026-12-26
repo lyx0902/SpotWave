@@ -9,7 +9,7 @@ services:
       MYSQL_ROOT_PASSWORD: ${SPOTWAVE_DB_PASSWORD:-root}
       TZ: Asia/Shanghai
     ports:
-      - "3306:3306"
+      - "${SPOTWAVE_MYSQL_HOST_PORT:-13306}:3306"
     volumes:
       - ./docker/mysql/my.cnf:/etc/mysql/conf.d/spotwave.cnf:ro
       - ./sql/1_create_database.sql:/docker-entrypoint-initdb.d/01_create_database.sql:ro

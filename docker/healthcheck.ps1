@@ -23,7 +23,7 @@ function Check-TcpPort($Name, $Port) {
     }
 }
 
-Check-TcpPort "MySQL 8 (wave_0/1)" 3306
+Check-TcpPort "MySQL 8 (wave_0/1)" 13306
 Check-TcpPort "Redis 7" 6379
 Check-TcpPort "Kafka (KRaft)" 9092
 Check-Endpoint "Prometheus" "http://127.0.0.1:9090/-/healthy"

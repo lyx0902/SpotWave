@@ -24,7 +24,7 @@ check_tcp() {
   fi
 }
 
-check_tcp "MySQL 8 (wave_0/1)" 3306
+check_tcp "MySQL 8 (wave_0/1)" 13306
 check_tcp "Redis 7" 6379
 check_tcp "Kafka (KRaft)" 9092
 check_http "Prometheus" "http://127.0.0.1:9090/-/healthy"
