@@ -107,6 +107,33 @@ services:
       timeout: 5s
       retries: 8
 
+  openresty:
+    image: openresty/openresty:1.25.3.2-alpine
+    container_name: spotwave-openresty
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8080:80"
+    volumes:
+      - ./docker/openresty/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - ./docker/openresty/lua:/usr/local/openresty/nginx/lua:ro
+
+  canal-server:
+    image: canal/canal-server:v1.1.7
+    container_name: spotwave-canal
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    ports:
+      - "11111:11111"
+    volumes:
+      - ./docker/canal/canal.properties:/home/admin/canal-server/conf/canal.properties:ro
+      - ./docker/canal/instance.properties:/home/admin/canal-server/conf/spotwave/instance.properties:ro
+
 volumes:
   spotwave_mysql_data:
   spotwave_redis_data:

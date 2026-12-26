@@ -55,6 +55,11 @@ spotwave:
     timeout-minutes: 15
     payment-callback-secret: ${SPOTWAVE_PAY_CALLBACK_SECRET:spotwave-pay-hmac-secret-2026}
     max-callback-skew-seconds: 300
+  canal-sync:
+    enabled: true
+    topic: spotwave-canal-binlog
+    openresty-evict-enabled: false
+    openresty-evict-url: http://127.0.0.1:8080/internal/cache/evict
   upload:
     base-dir: ${SPOTWAVE_UPLOAD_DIR:./uploads}
     url-prefix: /uploads
