@@ -30,6 +30,10 @@ export const fetchMyOrders = (status) => request.get('/voucher-order/my', { para
 export const fetchOrderById = (orderId) => request.get(`/voucher-order/${orderId}`)
 export const fetchOrderRouter = (orderId) => request.get(`/voucher-order/router/${orderId}`)
 export const cancelVoucherOrder = (data) => request.post('/voucher-order/cancel', data)
+export const simulatePayOrder = (orderId, payType = 1) =>
+  request.post(`/voucher-order/pay/simulate/${orderId}`, null, { params: { payType } })
+export const refundVoucherOrder = (orderId, reason) =>
+  request.post(`/voucher-order/refund/${orderId}`, null, { params: { reason } })
 export const subscribeVoucherRestock = (data) => request.post('/voucher/subscribe', data)
 export const unsubscribeVoucherRestock = (voucherId) => request.delete(`/voucher/subscribe/${voucherId}`)
 export const fetchSubscribeStatus = (voucherId) => request.get(`/voucher/subscribe/status/${voucherId}`)

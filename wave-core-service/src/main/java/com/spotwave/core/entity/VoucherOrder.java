@@ -29,9 +29,11 @@ public class VoucherOrder implements Serializable {
     private Integer payType;
     private Integer status;
     private Integer reconciliationStatus;
+    private String payTradeNo;
     private LocalDateTime createTime;
     private LocalDateTime payTime;
     private LocalDateTime useTime;
     private LocalDateTime refundTime;
+    private LocalDateTime closeTime;
     private LocalDateTime updateTime;
 }

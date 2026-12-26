@@ -54,7 +54,16 @@
                 </div>
                 <div class="order-ops">
                   <el-button
-                    v-if="ord.status === 1 || ord.status === 2"
+                    v-if="ord.status === 1"
+                    type="success"
+                    size="small"
+                    :loading="payingId === ord.id"
+                    @click="handleSimulatePay(ord)"
+                  >
+                    模拟支付
+                  </el-button>
+                  <el-button
+                    v-if="ord.status === 1"
                     type="danger"
                     plain
                     size="small"
@@ -62,6 +71,16 @@
                     @click="handleCancelOrder(ord)"
                   >
                     取消订单
+                  </el-button>
+                  <el-button
+                    v-if="ord.status === 2"
+                    type="warning"
+                    plain
+                    size="small"
+                    :loading="cancellingId === ord.id"
+                    @click="handleRefundOrder(ord)"
+                  >
+                    申请退款
                   </el-button>
                   <el-button v-if="ord.shopId" size="small" @click="router.push(`/shopDetail/${ord.shopId}`)">
                     查看商户
@@ -150,6 +169,8 @@ import {
   dailySignIn,
   fetchMyOrders,
   cancelVoucherOrder,
+  simulatePayOrder,
+  refundVoucherOrder,
   fetchMyBlogs,
   fetchFollowFeed,
   fetchMySubscriptions,
@@ -168,6 +189,7 @@ const feedBlogs = ref([])
 const subscriptions = ref([])
 const signing = ref(false)
 const cancellingId = ref('')
+const payingId = ref('')
 const loadingFeed = ref(false)
 const feedCursor = ref({ lastId: Date.now(), offset: 0 })
 
@@ -178,9 +200,38 @@ function firstImage(images) {
 
 function orderTagType(status) {
   if (status === 1) return 'warning'
-  if (status === 2 || status === 3) return 'success'
-  if (status === 4) return 'info'
+  if (status === 2 || status === 6) return 'success'
+  if (status === 3 || status === 4) return 'info'
   return 'danger'
+}
+
+async function handleSimulatePay(order) {
+  payingId.value = order.id
+  try {
+    const res = await simulatePayOrder(order.id, 1)
+    if (res) {
+      order.status = res.status
+      order.statusDesc = res.statusDesc
+    }
+    ElMessage.success('模拟支付成功（已完成 HMAC 验签与 CAS 状态流转）')
+  } finally {
+    payingId.value = ''
+  }
+}
+
+async function handleRefundOrder(order) {
+  await ElMessageBox.confirm(`确定对已支付订单 ${order.id} 申请退款并释放库存吗？`, '申请退款确认', { type: 'warning' })
+  cancellingId.value = order.id
+  try {
+    const updated = await refundVoucherOrder(order.id, '用户主动申请退款')
+    const idx = orders.value.findIndex((o) => o.id === order.id)
+    if (idx !== -1 && updated) {
+      orders.value[idx] = updated
+    }
+    ElMessage.success('退款成功，库存已自动回补')
+  } finally {
+    cancellingId.value = ''
+  }
 }
 
 async function handleSignIn() {
