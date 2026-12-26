@@ -1,0 +1,114 @@
+{
+  "uid": "spotwave-overview",
+  "title": "SpotWave High-Concurrency & Observability Overview",
+  "tags": ["spotwave", "seckill", "cache", "kafka"],
+  "timezone": "Asia/Shanghai",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Seckill Request QPS by Result",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "spotwave-prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (result) (rate(spotwave_seckill_request_total[1m]))",
+          "legendFormat": "{{result}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Multi-Level Cache Access Rate by Layer",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "spotwave-prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (layer) (rate(spotwave_cache_access_total[1m]))",
+          "legendFormat": "{{layer}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Kafka Consume Latency (p95 / p99 seconds)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "spotwave-prometheus" },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, topic) (rate(spotwave_kafka_consume_latency_seconds_bucket[5m])))",
+          "legendFormat": "p95 {{topic}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, topic) (rate(spotwave_kafka_consume_latency_seconds_bucket[5m])))",
+          "legendFormat": "p99 {{topic}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Kafka DLQ Messages Total",
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "spotwave-prometheus" },
+      "targets": [
+        {
+          "expr": "sum(spotwave_kafka_dlq_total) or vector(0)",
+          "legendFormat": "DLQ",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Reconciliation Mismatches Total",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "spotwave-prometheus" },
+      "targets": [
+        {
+          "expr": "sum(spotwave_reconcile_mismatch_total) or vector(0)",
+          "legendFormat": "Mismatches",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Rollback Failures Total",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "spotwave-prometheus" },
+      "targets": [
+        {
+          "expr": "sum(spotwave_rollback_failure_total) or vector(0)",
+          "legendFormat": "Rollback Failures",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "gauge",
+      "title": "L1+L2 Cache Hit Ratio (%)",
+      "gridPos": { "h": 4, "w": 12, "x": 12, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "spotwave-prometheus" },
+      "targets": [
+        {
+          "expr": "100 * (sum(rate(spotwave_cache_access_total{layer=~\"l1_caffeine|l2_redis\"}[5m])) / clamp_min(sum(rate(spotwave_cache_access_total[5m])), 0.001))",
+          "legendFormat": "Hit %",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

@@ -8,8 +8,10 @@ import com.spotwave.mq.common.message.MessageExtend;
 import com.spotwave.mq.consumer.config.WaveMqConsumerProperties;
 import com.spotwave.mq.consumer.core.AbstractConsumerHandler;
 import com.spotwave.redis.core.RedisCache;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -29,8 +31,9 @@ public class SeckillOrderConsumer extends AbstractConsumerHandler<SeckillOrderMe
     public SeckillOrderConsumer(RedisCache redisCache,
                                 KafkaTemplate<String, String> kafkaTemplate,
                                 WaveMqConsumerProperties properties,
+                                ObjectProvider<MeterRegistry> meterRegistryProvider,
                                 @Lazy VoucherOrderService voucherOrderService) {
-        super(redisCache, kafkaTemplate, properties);
+        super(redisCache, kafkaTemplate, properties, meterRegistryProvider == null ? null : meterRegistryProvider.getIfAvailable());
         this.voucherOrderService = voucherOrderService;
     }
 

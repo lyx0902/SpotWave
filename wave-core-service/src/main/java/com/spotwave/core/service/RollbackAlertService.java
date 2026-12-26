@@ -2,10 +2,12 @@ package com.spotwave.core.service;
 
 import com.spotwave.common.enums.SeckillOrderOperate;
 import com.spotwave.core.entity.RollbackFailureLog;
+import com.spotwave.core.observability.SpotWaveMetrics;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.Collections;
@@ -23,6 +25,12 @@ public class RollbackAlertService {
     private final Counter rollbackFailureCounter;
     private final Counter reconcileDiscrepancyCounter;
     private final List<String> recentAlerts = new CopyOnWriteArrayList<>();
+    private SpotWaveMetrics spotWaveMetrics;
+
+    @Autowired(required = false)
+    public void setSpotWaveMetrics(SpotWaveMetrics spotWaveMetrics) {
+        this.spotWaveMetrics = spotWaveMetrics;
+    }
 
     public RollbackAlertService(ObjectProvider<MeterRegistry> meterRegistryProvider) {
         MeterRegistry registry = meterRegistryProvider.getIfAvailable();
@@ -43,6 +51,9 @@ public class RollbackAlertService {
         if (rollbackFailureCounter != null) {
             rollbackFailureCounter.increment();
         }
+        if (spotWaveMetrics != null) {
+            spotWaveMetrics.recordRollbackFailure(operate == null ? "UNKNOWN" : operate.name());
+        }
         String alertMsg = String.format(
                 "[SPOTWAVE-ALERT][ROLLBACK-FAIL] id=%s orderId=%s userId=%s voucherId=%s operate=%s traceId=%s reason=%s",
                 failureLog.getId(), failureLog.getOrderId(), failureLog.getUserId(),
@@ -55,6 +66,9 @@ public class RollbackAlertService {
     public void notifyReconcileDiscrepancy(Long voucherId, Long orderId, String summary) {
         if (reconcileDiscrepancyCounter != null) {
             reconcileDiscrepancyCounter.increment();
+        }
+        if (spotWaveMetrics != null) {
+            spotWaveMetrics.recordReconcileMismatch("discrepancy");
         }
         String alertMsg = String.format(
                 "[SPOTWAVE-ALERT][RECONCILE-DISCREPANCY] voucherId=%s orderId=%s detail=%s",

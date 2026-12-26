@@ -16,6 +16,7 @@ import com.spotwave.core.entity.Voucher;
 import com.spotwave.core.mapper.SeckillVoucherMapper;
 import com.spotwave.core.mapper.VoucherMapper;
 import com.spotwave.core.mq.producer.CacheInvalidateProducer;
+import com.spotwave.core.observability.SpotWaveMetrics;
 import com.spotwave.parameter.dto.VoucherStockUpdateDto;
 import com.spotwave.redis.core.RedisCache;
 import com.spotwave.redis.core.RedisKeyBuild;
@@ -26,6 +27,7 @@ import com.spotwave.redisson.lock.core.ServiceLockTool;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -52,6 +54,12 @@ public class SeckillVoucherService extends ServiceImpl<SeckillVoucherMapper, Sec
     private final AutoIssueVoucherService autoIssueVoucherService;
     private final ObjectProvider<SeckillAccessTokenService> accessTokenServiceProvider;
     private final ObjectProvider<ServiceLockTool> serviceLockToolProvider;
+    private SpotWaveMetrics spotWaveMetrics;
+
+    @Autowired(required = false)
+    public void setSpotWaveMetrics(SpotWaveMetrics spotWaveMetrics) {
+        this.spotWaveMetrics = spotWaveMetrics;
+    }
 
     /**
      * Loads seckill voucher metadata through Caffeine -> Redis -> Sharded DB.
@@ -62,13 +70,22 @@ public class SeckillVoucherService extends ServiceImpl<SeckillVoucherMapper, Sec
         }
         SeckillVoucherCacheValue local = localCache.get(voucherId);
         if (local != null) {
+            if (spotWaveMetrics != null) {
+                spotWaveMetrics.recordCacheAccess("l1_caffeine");
+            }
             return local;
         }
         RedisKeyBuild metaKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_VOUCHER_META, voucherId);
         SeckillVoucherCacheValue cached = redisCache.getJson(metaKey, SeckillVoucherCacheValue.class);
         if (cached != null) {
+            if (spotWaveMetrics != null) {
+                spotWaveMetrics.recordCacheAccess("l2_redis");
+            }
             localCache.put(voucherId, cached);
             return cached;
+        }
+        if (spotWaveMetrics != null) {
+            spotWaveMetrics.recordCacheAccess("db_fallback");
         }
         Voucher voucher = voucherMapper.selectById(voucherId);
         SeckillVoucher sv = getById(voucherId);
