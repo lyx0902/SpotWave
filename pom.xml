@@ -19,6 +19,7 @@
         <module>wave-redis-tool-framework</module>
         <module>wave-redisson-framework</module>
         <module>wave-mq-framework</module>
+        <module>wave-core-service</module>
     </modules>
 
     <properties>

@@ -1,0 +1,127 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: spotwave-core-service
+  datasource:
+    driver-class-name: org.apache.shardingsphere.driver.ShardingSphereDriver
+    url: jdbc:shardingsphere:classpath:shardingsphere.yaml
+  data:
+    redis:
+      host: ${SPOTWAVE_REDIS_HOST:127.0.0.1}
+      port: ${SPOTWAVE_REDIS_PORT:6379}
+      password: ${SPOTWAVE_REDIS_PASSWORD:}
+      database: 0
+      timeout: 5s
+      lettuce:
+        pool:
+          max-active: 32
+          max-idle: 16
+          min-idle: 4
+  kafka:
+    bootstrap-servers: ${SPOTWAVE_KAFKA_SERVERS:127.0.0.1:9092}
+    producer:
+      acks: all
+      retries: 3
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+    consumer:
+      group-id: spotwave-core-group
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    listener:
+      ack-mode: manual_immediate
+      concurrency: 2
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.spotwave.core.entity
+  configuration:
+    map-underscore-to-camel-case: true
+
+spotwave:
+  upload:
+    base-dir: ${SPOTWAVE_UPLOAD_DIR:./uploads}
+    url-prefix: /uploads
+  init:
+    enabled: ${SPOTWAVE_INIT_ENABLED:true}
+  id-generator:
+    enabled: true
+    redis-allocation-enabled: true
+    redis-slot-key: spotwave:id_gen:snowflake_slot
+  rate-limit:
+    enabled: true
+    default-sliding-limit: 120
+    default-window-seconds: 60
+    default-bucket-capacity: 200
+    default-refill-rate: 100.0
+    access-token-ttl-seconds: 180
+    penalty-violation-threshold: 5
+    penalty-block-seconds: 300
+    dynamic-thresholds:
+      seckill_order:USER: 10
+      seckill_order:ACTIVITY: 500
+  bloom-filter:
+    enabled: true
+    key-prefix: "spotwave:bloom:"
+    filters:
+      shop:
+        expected-insertions: 100000
+        false-probability: 0.01
+      voucher:
+        expected-insertions: 200000
+        false-probability: 0.01
+      user:
+        expected-insertions: 500000
+        false-probability: 0.01
+  delay-queue:
+    enabled: true
+    key-prefix: "spotwave:delay_queue:"
+    isolation-region-count: 4
+    core-pool-size: 4
+    max-pool-size: 16
+  mq:
+    producer:
+      acks: all
+      enable-idempotence: true
+      max-retry-attempts: 3
+      initial-backoff-ms: 100
+      max-backoff-ms: 2000
+    consumer:
+      dedup-ttl-seconds: 86400
+      max-consume-retries: 3
+      initial-retry-backoff-ms: 100
+      dlq-suffix: ".dlq"
+  ops:
+    top-buyer-ttl-days: 14
+    reminder-daily-max-per-user: 5
+    reconcile-fixed-delay-ms: 60000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+knife4j:
+  enable: true
+  setting:
+    language: zh_cn
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    path: /swagger-ui.html

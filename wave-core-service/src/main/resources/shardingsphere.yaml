@@ -1,0 +1,151 @@
+# SpotWave ShardingSphere-JDBC 5.3.2 Configuration
+# Dual databases (wave_0, wave_1), 7 broadcast tables + 8 logical sharded table groups (23 physical tables per DB)
+
+dataSources:
+  wave_0:
+    dataSourceClassName: com.zaxxer.hikari.HikariDataSource
+    driverClassName: com.mysql.cj.jdbc.Driver
+    jdbcUrl: jdbc:mysql://127.0.0.1:3306/wave_0?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: root
+    password: ${SPOTWAVE_DB_PASSWORD:root}
+    maximumPoolSize: 20
+    minimumIdle: 5
+    connectionTimeout: 30000
+  wave_1:
+    dataSourceClassName: com.zaxxer.hikari.HikariDataSource
+    driverClassName: com.mysql.cj.jdbc.Driver
+    jdbcUrl: jdbc:mysql://127.0.0.1:3306/wave_1?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: root
+    password: ${SPOTWAVE_DB_PASSWORD:root}
+    maximumPoolSize: 20
+    minimumIdle: 5
+    connectionTimeout: 30000
+
+rules:
+  - !SHARDING
+    broadcastTables:
+      - tb_shop
+      - tb_shop_type
+      - tb_blog
+      - tb_blog_comments
+      - tb_follow
+      - tb_sign
+      - tb_rollback_failure_log
+    tables:
+      tb_user:
+        actualDataNodes: wave_$->{0..1}.tb_user_$->{0..1}
+        databaseStrategy:
+          standard:
+            shardingColumn: id
+            shardingAlgorithmName: mod_db_2
+        tableStrategy:
+          standard:
+            shardingColumn: id
+            shardingAlgorithmName: user_id_intdiv_table
+      tb_user_info:
+        actualDataNodes: wave_$->{0..1}.tb_user_info_$->{0..1}
+        databaseStrategy:
+          standard:
+            shardingColumn: user_id
+            shardingAlgorithmName: mod_db_2
+        tableStrategy:
+          standard:
+            shardingColumn: user_id
+            shardingAlgorithmName: user_info_intdiv_table
+      tb_user_phone:
+        actualDataNodes: wave_$->{0..1}.tb_user_phone_$->{0..1}
+        databaseStrategy:
+          standard:
+            shardingColumn: phone
+            shardingAlgorithmName: hash_mod_db_2
+        tableStrategy:
+          standard:
+            shardingColumn: phone
+            shardingAlgorithmName: hash_mod_table_2
+      tb_voucher:
+        actualDataNodes: wave_$->{0..1}.tb_voucher_$->{0..1}
+        databaseStrategy:
+          standard:
+            shardingColumn: id
+            shardingAlgorithmName: mod_db_2
+        tableStrategy:
+          standard:
+            shardingColumn: id
+            shardingAlgorithmName: voucher_id_intdiv_table
+      tb_seckill_voucher:
+        actualDataNodes: wave_$->{0..1}.tb_seckill_voucher_$->{0..1}
+        databaseStrategy:
+          standard:
+            shardingColumn: voucher_id
+            shardingAlgorithmName: mod_db_2
+        tableStrategy:
+          standard:
+            shardingColumn: voucher_id
+            shardingAlgorithmName: seckill_voucher_intdiv_table
+      tb_voucher_order:
+        actualDataNodes: wave_$->{0..1}.tb_voucher_order_$->{0..1}
+        databaseStrategy:
+          standard:
+            shardingColumn: user_id
+            shardingAlgorithmName: mod_db_2
+        tableStrategy:
+          standard:
+            shardingColumn: voucher_id
+            shardingAlgorithmName: mod_table_2
+      tb_voucher_order_router:
+        actualDataNodes: wave_$->{0..1}.tb_voucher_order_router_$->{0..1}
+        databaseStrategy:
+          standard:
+            shardingColumn: order_id
+            shardingAlgorithmName: hash_mod_db_2
+        tableStrategy:
+          standard:
+            shardingColumn: order_id
+            shardingAlgorithmName: hash_mod_table_2
+      tb_voucher_reconcile_log:
+        actualDataNodes: wave_$->{0..1}.tb_voucher_reconcile_log_$->{0..1}
+        databaseStrategy:
+          standard:
+            shardingColumn: order_id
+            shardingAlgorithmName: hash_mod_db_2
+        tableStrategy:
+          standard:
+            shardingColumn: order_id
+            shardingAlgorithmName: hash_mod_table_2
+
+    shardingAlgorithms:
+      mod_db_2:
+        type: MOD
+        props:
+          sharding-count: 2
+      mod_table_2:
+        type: MOD
+        props:
+          sharding-count: 2
+      hash_mod_db_2:
+        type: HASH_MOD
+        props:
+          sharding-count: 2
+      hash_mod_table_2:
+        type: HASH_MOD
+        props:
+          sharding-count: 2
+      user_id_intdiv_table:
+        type: INLINE
+        props:
+          algorithm-expression: tb_user_$->{id.intdiv(2) % 2}
+      user_info_intdiv_table:
+        type: INLINE
+        props:
+          algorithm-expression: tb_user_info_$->{user_id.intdiv(2) % 2}
+      voucher_id_intdiv_table:
+        type: INLINE
+        props:
+          algorithm-expression: tb_voucher_$->{id.intdiv(2) % 2}
+      seckill_voucher_intdiv_table:
+        type: INLINE
+        props:
+          algorithm-expression: tb_seckill_voucher_$->{voucher_id.intdiv(2) % 2}
+
+props:
+  sql-show: false

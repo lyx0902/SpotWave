@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.spotwave</groupId>
+        <artifactId>spot-wave</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>wave-core-service</artifactId>
+    <name>wave-core-service</name>
+    <description>SpotWave core business application: local lifestyle discovery, high-concurrency seckill, and operational growth</description>
+
+    <dependencies>
+        <!-- Internal SpotWave Modules -->
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-parameter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-sharding</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-id-generator-framework</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-redis-rate-limit-framework</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-service-lock-framework</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-repeat-execute-limit-framework</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-bloom-filter-framework</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-service-delay-queue-framework</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-mq-producer-framework</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.spotwave</groupId>
+            <artifactId>wave-mq-consumer-framework</artifactId>
+        </dependency>
+
+        <!-- ORM, Database & Cache -->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
+
+        <!-- API Docs & Observability -->
+        <dependency>
+            <groupId>com.github.xiaoymin</groupId>
+            <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <excludes>
+                        <exclude>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                        </exclude>
+                    </excludes>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>
