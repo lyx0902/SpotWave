@@ -48,6 +48,8 @@ mybatis-plus:
 spotwave:
   observability:
     enabled: true
+  benchmark:
+    no-cache-endpoint-enabled: ${SPOTWAVE_BENCHMARK_NO_CACHE:false}
   order-timeout:
     enabled: true
     timeout-minutes: 15

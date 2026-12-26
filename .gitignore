@@ -40,3 +40,4 @@ Thumbs.db
 *.swo
 logs/
 uploads/
+benchmark/data/
