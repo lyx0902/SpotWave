@@ -15,6 +15,10 @@
         <module>wave-common</module>
         <module>wave-parameter</module>
         <module>wave-sharding</module>
+        <module>wave-id-generator-framework</module>
+        <module>wave-redis-tool-framework</module>
+        <module>wave-redisson-framework</module>
+        <module>wave-mq-framework</module>
     </modules>
 
     <properties>

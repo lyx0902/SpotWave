@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.spotwave</groupId>
+        <artifactId>spot-wave</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>wave-mq-framework</artifactId>
+    <packaging>pom</packaging>
+    <name>wave-mq-framework</name>
+    <description>SpotWave Kafka messaging common envelope, reliable producer, and idempotent consumer framework</description>
+
+    <modules>
+        <module>wave-mq-common-framework</module>
+        <module>wave-mq-producer-framework</module>
+        <module>wave-mq-consumer-framework</module>
+    </modules>
+</project>

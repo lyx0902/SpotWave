@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.spotwave</groupId>
+        <artifactId>wave-redisson-framework</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>wave-redisson-service-framework</artifactId>
+    <packaging>pom</packaging>
+    <name>wave-redisson-service-framework</name>
+
+    <modules>
+        <module>wave-redisson-common-framework</module>
+        <module>wave-service-lock-framework</module>
+        <module>wave-repeat-execute-limit-framework</module>
+        <module>wave-bloom-filter-framework</module>
+    </modules>
+</project>

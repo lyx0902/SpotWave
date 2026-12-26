@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.spotwave</groupId>
+        <artifactId>spot-wave</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>wave-redis-tool-framework</artifactId>
+    <packaging>pom</packaging>
+    <name>wave-redis-tool-framework</name>
+    <description>SpotWave Redis serialization, strongly-typed cache, and multi-dimensional rate-limit suite</description>
+
+    <modules>
+        <module>wave-redis-common-framework</module>
+        <module>wave-redis-framework</module>
+        <module>wave-redis-rate-limit-framework</module>
+    </modules>
+</project>

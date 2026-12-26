@@ -1,0 +1,159 @@
+package com.spotwave.mq.consumer.core;
+
+import com.spotwave.mq.common.codec.MessageJsonCodec;
+import com.spotwave.mq.common.message.MessageExtend;
+import com.spotwave.mq.consumer.config.WaveMqConsumerProperties;
+import com.spotwave.redis.core.RedisCache;
+import com.spotwave.redis.core.RedisKeyBuild;
+import com.spotwave.redis.core.RedisKeyManage;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.Acknowledgment;
+
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Abstract idempotent Kafka consumer enforcing manual ACK, Redis {@code messageId} deduplication,
+ * bounded exponential backoff retry, and automatic Dead Letter Queue ({@code .dlq}) routing.
+ */
+@Slf4j
+public abstract class AbstractConsumerHandler<T> {
+
+    private final RedisCache redisCache;
+    private final KafkaTemplate<String, String> kafkaTemplate;
+    private final WaveMqConsumerProperties properties;
+
+    protected AbstractConsumerHandler(RedisCache redisCache,
+                                      KafkaTemplate<String, String> kafkaTemplate,
+                                      WaveMqConsumerProperties properties) {
+        this.redisCache = redisCache;
+        this.kafkaTemplate = kafkaTemplate;
+        this.properties = properties == null ? new WaveMqConsumerProperties() : properties;
+    }
+
+    protected abstract Class<T> payloadType();
+
+    protected abstract String consumerGroup();
+
+    protected abstract void doConsume(MessageExtend<T> message);
+
+    /**
+     * Entrypoint invoked by concrete {@code @KafkaListener} subclasses.
+     */
+    public void handleRecord(ConsumerRecord<String, String> record, Acknowledgment acknowledgment) {
+        if (record == null || record.value() == null || record.value().isBlank()) {
+            ackSafely(acknowledgment);
+            return;
+        }
+
+        MessageExtend<T> message;
+        try {
+            message = MessageJsonCodec.deserialize(record.value(), payloadType());
+        } catch (Exception ex) {
+            log.error("Malformed Kafka payload on topic={}, partition={}, offset={}; routing raw record to DLQ",
+                    record.topic(), record.partition(), record.offset(), ex);
+            routeRawToDlq(record.topic(), record.key(), record.value(), ex);
+            ackSafely(acknowledgment);
+            return;
+        }
+
+        String messageId = message.ensureMessageId();
+        RedisKeyBuild dedupKey = RedisKeyBuild.createRedisKey(
+                RedisKeyManage.MQ_CONSUME_DEDUP, consumerGroup(), messageId
+        );
+
+        if (redisCache != null) {
+            Boolean firstSeen = redisCache.setIfAbsent(
+                    dedupKey, "PROCESSING", properties.getDedupTtlSeconds(), TimeUnit.SECONDS
+            );
+            if (!Boolean.TRUE.equals(firstSeen)) {
+                log.info("Duplicate Kafka message skipped: group={}, topic={}, messageId={}",
+                        consumerGroup(), record.topic(), messageId);
+                ackSafely(acknowledgment);
+                return;
+            }
+        }
+
+        int maxRetries = Math.max(1, properties.getMaxConsumeRetries());
+        Exception lastFailure = null;
+        for (int attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+                doConsume(message);
+                if (redisCache != null) {
+                    redisCache.set(dedupKey, "DONE", properties.getDedupTtlSeconds(), TimeUnit.SECONDS);
+                }
+                ackSafely(acknowledgment);
+                return;
+            } catch (Exception ex) {
+                lastFailure = ex;
+                message.setRetryCount(attempt);
+                log.warn("Kafka consume attempt {}/{} failed: group={}, topic={}, messageId={}: {}",
+                        attempt, maxRetries, consumerGroup(), record.topic(), messageId, ex.getMessage());
+                if (attempt < maxRetries) {
+                    backoffSleep(attempt);
+                }
+            }
+        }
+
+        if (redisCache != null) {
+            redisCache.set(dedupKey, "DLQ", properties.getDedupTtlSeconds(), TimeUnit.SECONDS);
+        }
+        routeToDlq(record.topic(), message, lastFailure);
+        onDeadLetter(message, lastFailure);
+        ackSafely(acknowledgment);
+    }
+
+    protected String resolveDlqTopic(String originTopic) {
+        String suffix = properties.getDlqSuffix();
+        return originTopic.endsWith(suffix) ? originTopic : originTopic + suffix;
+    }
+
+    protected void onDeadLetter(MessageExtend<T> message, Exception cause) {
+        log.error("Kafka message moved to DLQ: group={}, topic={}, messageId={}, key={}",
+                consumerGroup(), message.getTopic(), message.getMessageId(), message.getBusinessKey(), cause);
+    }
+
+    private void routeToDlq(String originTopic, MessageExtend<T> message, Exception cause) {
+        if (kafkaTemplate == null) {
+            return;
+        }
+        String dlqTopic = resolveDlqTopic(originTopic);
+        message.putHeader("dlq.originTopic", originTopic);
+        message.putHeader("dlq.consumerGroup", consumerGroup());
+        message.putHeader("dlq.errorMessage", cause == null ? "unknown" : String.valueOf(cause.getMessage()));
+        kafkaTemplate.send(dlqTopic, message.getBusinessKey(), MessageJsonCodec.serialize(message));
+    }
+
+    private void routeRawToDlq(String originTopic, String key, String rawPayload, Exception cause) {
+        if (kafkaTemplate == null) {
+            return;
+        }
+        String dlqTopic = resolveDlqTopic(originTopic);
+        MessageExtend<String> wrapper = MessageExtend.of(dlqTopic, key, rawPayload)
+                .putHeader("dlq.originTopic", originTopic)
+                .putHeader("dlq.errorMessage", cause.getMessage());
+        kafkaTemplate.send(dlqTopic, key, MessageJsonCodec.serialize(wrapper));
+    }
+
+    private void ackSafely(Acknowledgment acknowledgment) {
+        if (acknowledgment != null) {
+            acknowledgment.acknowledge();
+        }
+    }
+
+    protected void backoffSleep(int attempt) {
+        long delay = Math.min(
+                properties.getInitialRetryBackoffMs() * (1L << Math.max(0, attempt - 1)),
+                properties.getMaxRetryBackoffMs()
+        );
+        if (delay <= 0L) {
+            return;
+        }
+        try {
+            Thread.sleep(delay);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
