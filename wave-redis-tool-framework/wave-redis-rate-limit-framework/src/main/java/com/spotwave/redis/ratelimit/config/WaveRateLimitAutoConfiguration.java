@@ -1,5 +1,6 @@
 package com.spotwave.redis.ratelimit.config;
 
+import com.spotwave.redis.config.WaveRedisFrameworkAutoConfiguration;
 import com.spotwave.redis.core.RedisCache;
 import com.spotwave.redis.ratelimit.aspect.WaveRateLimitAspect;
 import com.spotwave.redis.ratelimit.core.RateLimitAccessList;
@@ -27,7 +28,7 @@ import java.util.List;
 /**
  * Spring Boot auto-configuration for SpotWave rate limiting and seckill access tokens.
  */
-@AutoConfiguration
+@AutoConfiguration(after = WaveRedisFrameworkAutoConfiguration.class)
 @EnableConfigurationProperties(RateLimitProperties.class)
 public class WaveRateLimitAutoConfiguration {
 

@@ -1,6 +1,7 @@
 package com.spotwave.redisson.lock.config;
 
 import com.spotwave.redisson.common.cache.LocalLockCache;
+import com.spotwave.redisson.common.config.WaveRedissonCommonAutoConfiguration;
 import com.spotwave.redisson.common.handle.LockInfoHandleFactory;
 import com.spotwave.redisson.common.manager.ServiceLockManager;
 import com.spotwave.redisson.lock.aspect.ServiceLockAspect;
@@ -13,7 +14,7 @@ import org.springframework.context.annotation.Bean;
 /**
  * Auto-configuration for SpotWave {@code @ServiceLock} and {@code ServiceLockTool}.
  */
-@AutoConfiguration
+@AutoConfiguration(after = WaveRedissonCommonAutoConfiguration.class)
 public class WaveServiceLockAutoConfiguration {
 
     @Bean

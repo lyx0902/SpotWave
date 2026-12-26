@@ -7,7 +7,9 @@ import com.spotwave.ai.rag.BlogRagService;
 import com.spotwave.ai.service.SpotWaveAiAssistantService;
 import com.spotwave.ai.spi.SpotWaveAiDataProvider;
 import com.spotwave.ai.tool.AiToolRegistry;
+import com.spotwave.redis.config.WaveRedisFrameworkAutoConfiguration;
 import com.spotwave.redis.core.RedisCache;
+import com.spotwave.redis.ratelimit.config.WaveRateLimitAutoConfiguration;
 import com.spotwave.redis.ratelimit.core.RateLimitService;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
@@ -19,7 +21,7 @@ import org.springframework.context.annotation.Bean;
 /**
  * Spring Boot auto-configuration for SpotWave AI assistant module (U6).
  */
-@AutoConfiguration
+@AutoConfiguration(after = {WaveRedisFrameworkAutoConfiguration.class, WaveRateLimitAutoConfiguration.class})
 @EnableConfigurationProperties(WaveAiProperties.class)
 public class WaveAiAutoConfiguration {
 

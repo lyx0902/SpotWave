@@ -12,7 +12,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableAsync
 @EnableScheduling
 @MapperScan("com.spotwave.core.mapper")
-@SpringBootApplication(scanBasePackages = "com.spotwave")
+@SpringBootApplication(scanBasePackages = {"com.spotwave.core", "com.spotwave.common"})
 public class SpotWaveApplication {
 
     public static void main(String[] args) {

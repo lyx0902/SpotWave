@@ -7,6 +7,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -14,7 +15,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 /**
  * Spring Boot auto-configuration for SpotWave Snowflake ID generator.
  */
-@AutoConfiguration
+@AutoConfiguration(after = RedisAutoConfiguration.class)
 @EnableConfigurationProperties(IdGeneratorProperties.class)
 @ConditionalOnProperty(prefix = "spotwave.id-generator", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class IdGeneratorAutoConfiguration {

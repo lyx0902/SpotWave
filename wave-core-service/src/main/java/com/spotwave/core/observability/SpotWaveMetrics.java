@@ -3,6 +3,7 @@ package com.spotwave.core.observability;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -19,6 +20,7 @@ public class SpotWaveMetrics {
     private final MeterRegistry meterRegistry;
     private final SpotWaveObservabilityProperties properties;
 
+    @Autowired
     public SpotWaveMetrics(ObjectProvider<MeterRegistry> meterRegistryProvider,
                            SpotWaveObservabilityProperties properties) {
         this(meterRegistryProvider == null ? null : meterRegistryProvider.getIfAvailable(), properties);
