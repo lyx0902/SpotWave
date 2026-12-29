@@ -25,6 +25,12 @@ public class CacheInvalidateProducer extends AbstractProducerHandler<CacheInvali
         return MqConstants.TOPIC_CACHE_INVALIDATE;
     }
 
+    public void broadcastSync(Long voucherId, Long shopId, String reason, Long operatorId) {
+        sendSync(String.valueOf(voucherId != null ? voucherId : shopId), CacheInvalidateMessage.builder()
+                .voucherId(voucherId).shopId(shopId).reason(reason).operatorId(operatorId)
+                .timestamp(System.currentTimeMillis()).build());
+    }
+
     public void broadcastVoucherEvict(Long voucherId, Long shopId, String reason, Long operatorId) {
         CacheInvalidateMessage payload = CacheInvalidateMessage.builder()
                 .voucherId(voucherId)

@@ -26,6 +26,7 @@ public class CacheInvalidateConsumer extends AbstractConsumerHandler<CacheInvali
 
     private final SeckillVoucherLocalCache localCache;
     private final ShopService shopService;
+    private final String nodeGroup = "spotwave-cache-invalidate-" + java.util.UUID.randomUUID();
 
     public CacheInvalidateConsumer(RedisCache redisCache,
                                    KafkaTemplate<String, String> kafkaTemplate,
@@ -53,7 +54,7 @@ public class CacheInvalidateConsumer extends AbstractConsumerHandler<CacheInvali
 
     @Override
     protected String consumerGroup() {
-        return "spotwave-cache-invalidate";
+        return nodeGroup;
     }
 
     @Override
@@ -66,7 +67,7 @@ public class CacheInvalidateConsumer extends AbstractConsumerHandler<CacheInvali
             localCache.evict(body.getVoucherId());
         }
         if (body.getShopId() != null) {
-            shopService.evictShopCache(body.getShopId());
+            shopService.evictLocalShop(body.getShopId());
         }
         log.info("Processed cache invalidation broadcast: voucherId={}, shopId={}, reason={}",
                 body.getVoucherId(), body.getShopId(), body.getReason());

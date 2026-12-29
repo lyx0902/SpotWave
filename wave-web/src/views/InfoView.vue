@@ -37,8 +37,12 @@
         <el-tabs v-model="activeTab" @tab-change="onTabChange">
           <!-- Tab 1: Orders with Cancel Action -->
           <el-tab-pane label="我的秒杀订单" name="orders">
-            <el-empty v-if="orders.length === 0" description="暂无优惠券订单" />
-            <div v-else class="order-list">
+            <div v-if="orderFailures" role="status">
+              订单更新失败，{{ orderFailures < 3 ? '将自动重试' : '请重新查询' }}
+              <el-button size="small" @click="refreshOrders">重新查询</el-button>
+            </div>
+            <el-empty v-else-if="!orders.length" :description="ordersLoaded ? '暂无优惠券订单' : '订单加载中…'" />
+            <div v-if="orders.length" class="order-list">
               <div v-for="ord in orders" :key="ord.id" class="order-item">
                 <div class="order-main">
                   <div class="order-top">
@@ -48,7 +52,7 @@
                   </div>
                   <div class="order-meta">
                     <span>Snowflake 订单号：<code>{{ ord.id }}</code></span>
-                    <span>实付 <strong class="sw-price">¥{{ (Number(ord.payValue || 0) / 100).toFixed(2) }}</strong></span>
+                    <span>{{ ord.status === 1 ? '待支付' : '券售价' }} <strong class="sw-price">¥{{ (Number(ord.payValue || 0) / 100).toFixed(2) }}</strong></span>
                     <span>下单时间：{{ ord.createTime }}</span>
                   </div>
                 </div>
@@ -161,7 +165,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -184,6 +188,8 @@ const userStore = useUserStore()
 const activeTab = ref('orders')
 const profile = ref(null)
 const orders = ref([])
+const ordersLoaded = ref(false)
+const orderFailures = ref(0)
 const myBlogs = ref([])
 const feedBlogs = ref([])
 const subscriptions = ref([])
@@ -210,8 +216,8 @@ async function handleSimulatePay(order) {
   try {
     const res = await simulatePayOrder(order.id, 1)
     if (res) {
-      order.status = res.status
-      order.statusDesc = res.statusDesc
+      orders.value = orders.value.map(o => o.id === order.id
+        ? { ...o, status: res.status, statusDesc: res.statusDesc } : o)
     }
     ElMessage.success('模拟支付成功（已完成 HMAC 验签与 CAS 状态流转）')
   } finally {
@@ -224,9 +230,8 @@ async function handleRefundOrder(order) {
   cancellingId.value = order.id
   try {
     const updated = await refundVoucherOrder(order.id, '用户主动申请退款')
-    const idx = orders.value.findIndex((o) => o.id === order.id)
-    if (idx !== -1 && updated) {
-      orders.value[idx] = updated
+    if (updated) {
+      orders.value = orders.value.map(o => o.id === order.id ? updated : o)
     }
     ElMessage.success('退款成功，库存已自动回补')
   } finally {
@@ -256,9 +261,8 @@ async function handleCancelOrder(order) {
   cancellingId.value = order.id
   try {
     const updated = await cancelVoucherOrder({ orderId: order.id, reason: '用户主动取消订单' })
-    const idx = orders.value.findIndex((o) => o.id === order.id)
-    if (idx !== -1 && updated) {
-      orders.value[idx] = updated
+    if (updated) {
+      orders.value = orders.value.map(o => o.id === order.id ? updated : o)
     }
     ElMessage.success('订单已取消，库存已回补')
   } finally {
@@ -291,9 +295,40 @@ async function handleUnsubscribe(sub) {
   subscriptions.value = (await fetchMySubscriptions()) || []
 }
 
+let orderTimer
+let refreshingOrders = false
+
+async function refreshOrders() {
+  if (!userStore.isLoggedIn || document.hidden || activeTab.value !== 'orders' ||
+      refreshingOrders || payingId.value || cancellingId.value) return
+  const session = userStore.token
+  const previous = orders.value
+  refreshingOrders = true
+  try {
+    const list = await fetchMyOrders()
+    // Avoid overwriting a payment, refund or cancellation completed during this request.
+    if (session === userStore.token && previous === orders.value) {
+      orders.value = list || []
+      ordersLoaded.value = true
+      orderFailures.value = 0
+    }
+  } catch {
+    if (session === userStore.token && previous === orders.value) orderFailures.value++
+  } finally {
+    refreshingOrders = false
+  }
+}
+
+function refreshPendingOrders() {
+  if (orderFailures.value >= 3) return
+  if (orderFailures.value || orders.value.some(o => o.status === 1 || o.reconciliationStatus === 0)) {
+    refreshOrders()
+  }
+}
+
 async function onTabChange(name) {
   if (name === 'orders') {
-    orders.value = (await fetchMyOrders()) || []
+    await refreshOrders()
   } else if (name === 'blogs') {
     myBlogs.value = (await fetchMyBlogs(1)) || []
   } else if (name === 'feed' && feedBlogs.value.length === 0) {
@@ -305,12 +340,19 @@ async function onTabChange(name) {
 
 onMounted(async () => {
   if (!userStore.isLoggedIn) return
-  const [prof, ordList] = await Promise.all([fetchMyProfile(), fetchMyOrders()])
+  orderTimer = setInterval(refreshPendingOrders, 15000)
+  document.addEventListener('visibilitychange', refreshOrders)
+  refreshOrders()
+  const prof = await fetchMyProfile().catch(() => null)
   profile.value = prof
-  orders.value = ordList || []
   if (prof) {
     userStore.updateUser({ nickName: prof.nickName, icon: prof.icon, level: prof.level })
   }
+})
+
+onUnmounted(() => {
+  clearInterval(orderTimer)
+  document.removeEventListener('visibilitychange', refreshOrders)
 })
 </script>
 

@@ -48,6 +48,6 @@ public class OrderTimeoutCloseConsumerTask implements ConsumerTask {
         boolean closed = voucherOrderService.closeTimeoutOrder(
                 msg.getOrderId(), msg.getUserId(), msg.getVoucherId(), msg.getTraceId()
         );
-        log.info("Processed 15-min order timeout event: orderId={}, closed={}", msg.getOrderId(), closed);
+        log.info("Processed order timeout event: orderId={}, closed={}", msg.getOrderId(), closed);
     }
 }

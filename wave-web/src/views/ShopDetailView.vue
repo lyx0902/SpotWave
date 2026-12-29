@@ -249,7 +249,7 @@ function openPollingModal(orderId) {
         fetchShopTopBuyers(shopId, 10).then((b) => { topBuyers.value = b || [] })
         return
       }
-      if (res?.state === 'FAILED' || res?.state === 'CANCELLED') {
+      if (['FAILED', 'CANCELLED', 'TIMEOUT_CLOSED', 'REFUNDED'].includes(res?.state)) {
         clearPollTimer()
         pollDialog.title = '抢购结果'
         pollDialog.finished = true

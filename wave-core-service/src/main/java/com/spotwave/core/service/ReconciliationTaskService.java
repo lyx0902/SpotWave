@@ -3,8 +3,6 @@ package com.spotwave.core.service;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.spotwave.common.constant.LockConstants;
-import com.spotwave.common.enums.BusinessType;
-import com.spotwave.common.enums.LogType;
 import com.spotwave.common.enums.OrderStatus;
 import com.spotwave.common.enums.ReconciliationStatus;
 import com.spotwave.common.enums.SeckillOrderOperate;
@@ -122,6 +120,11 @@ public class ReconciliationTaskService {
             }
             Long orderId = trace.getLong("orderId");
             Long userId = trace.getLong("userId");
+            if (orderId == null || userId == null) {
+                manualRequired++;
+                details.add("Incomplete trace, skipped compensation for voucherId=" + voucherId);
+                continue;
+            }
             String traceId = trace.getString("traceId");
             long ts = trace.getLongValue("ts");
 
@@ -162,7 +165,9 @@ public class ReconciliationTaskService {
                     manualRequired++;
                     details.add("orderId=" + orderId + " rollback failed, escalated to manual intervention");
                 }
-            } else if (OrderStatus.CANCELLED.getCode().equals(dbOrder.getStatus()) && !hasCancelTrace) {
+            } else if (!hasCancelTrace && (OrderStatus.CANCELLED.getCode().equals(dbOrder.getStatus())
+                    || OrderStatus.TIMEOUT_CLOSED.getCode().equals(dbOrder.getStatus())
+                    || OrderStatus.REFUNDED.getCode().equals(dbOrder.getStatus()))) {
                 // Discrepancy Type B: Cancelled DB order missing Redis restore trace
                 alertService.notifyReconcileDiscrepancy(voucherId, orderId,
                         "Cancelled DB order missing Redis restore trace; compensating via CANCEL_RESTORE");
@@ -173,11 +178,7 @@ public class ReconciliationTaskService {
                 );
                 if (ok) {
                     markOrderStatus(dbOrder, ReconciliationStatus.COMPENSATED);
-                    reconcileLogService.recordLog(
-                            orderId, userId, voucherId, "", 0, 1, 0, traceId,
-                            LogType.MANUAL_COMPENSATE, BusinessType.RECONCILIATION, ReconciliationStatus.COMPENSATED,
-                            "Reconciliation restored missing Redis cancel trace"
-                    );
+                    // rollbackFailedSeckillOrder already recorded the Lua result once.
                     compensated++;
                     details.add("orderId=" + orderId + " compensated unrestored cancellation");
                 } else {

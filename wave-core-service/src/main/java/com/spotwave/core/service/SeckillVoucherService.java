@@ -119,16 +119,22 @@ public class SeckillVoucherService extends ServiceImpl<SeckillVoucherMapper, Sec
         redisCache.setJson(metaKey, meta, ttlSeconds, TimeUnit.SECONDS);
 
         RedisKeyBuild stockKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_STOCK, voucher.getId());
-        if (overwriteStock || !Boolean.TRUE.equals(redisCache.hasKey(stockKey))) {
+        if (overwriteStock) {
             redisCache.set(stockKey, String.valueOf(Math.max(0, sv.getStock())), ttlSeconds, TimeUnit.SECONDS);
-        } else {
+        } else if (!Boolean.TRUE.equals(redisCache.setIfAbsent(stockKey,
+                String.valueOf(Math.max(0, sv.getStock())), ttlSeconds, TimeUnit.SECONDS))) {
             redisCache.expire(stockKey, ttlSeconds, TimeUnit.SECONDS);
         }
 
         SeckillAccessTokenService tokenService = accessTokenServiceProvider.getIfAvailable();
         if (tokenService != null) {
             int accessQuota = Math.max(sv.getStock() * 3, 50);
-            tokenService.initializeQuota(voucher.getId(), accessQuota, ttlSeconds);
+            if (overwriteStock) {
+                tokenService.initializeQuota(voucher.getId(), accessQuota, ttlSeconds);
+            } else {
+                redisCache.setIfAbsent(RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_ACCESS_QUOTA, voucher.getId()),
+                        String.valueOf(accessQuota), Math.max(60L, ttlSeconds), TimeUnit.SECONDS);
+            }
         }
 
         localCache.put(voucher.getId(), meta);

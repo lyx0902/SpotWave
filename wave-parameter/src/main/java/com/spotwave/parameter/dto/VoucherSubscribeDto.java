@@ -29,5 +29,6 @@ public class VoucherSubscribeDto implements Serializable {
     /**
      * Notification delivery channel (APP, SMS, SITE_INBOX).
      */
+    @Builder.Default
     private String channel = "SITE_INBOX";
 }

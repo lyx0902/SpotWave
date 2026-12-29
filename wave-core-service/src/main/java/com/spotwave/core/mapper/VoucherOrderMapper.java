@@ -5,11 +5,19 @@ import com.spotwave.core.entity.VoucherOrder;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
+import org.apache.ibatis.annotations.Select;
+import java.util.List;
 
 import java.time.LocalDateTime;
 
 @Mapper
 public interface VoucherOrderMapper extends BaseMapper<VoucherOrder> {
+
+    // The compensation scan intentionally spans shards. Each mutation uses both shard keys.
+    @Select("SELECT id,user_id,voucher_id FROM tb_voucher_order " +
+            "WHERE status = #{unpaid} AND create_time <= #{cutoff} AND id > #{after} ORDER BY id LIMIT 100")
+    List<VoucherOrder> overdue(@Param("unpaid") Integer unpaid, @Param("cutoff") LocalDateTime cutoff,
+                               @Param("after") long after);
 
     /**
      * CAS state transition for payment settlement: UNPAID(1) -> PAID(2).

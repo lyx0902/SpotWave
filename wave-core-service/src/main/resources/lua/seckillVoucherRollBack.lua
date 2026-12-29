@@ -33,6 +33,10 @@ local hashField = orderId .. ':rollback'
 if operateType == 4 then
     logType = 3
     hashField = orderId .. ':cancel'
+    -- The order CAS and reconciliation may race. Restore once per order.
+    if redis.call('HEXISTS', traceHashKey, hashField) == 1 then
+        return {1, beforeQty, beforeQty, nowSec}
+    end
     if stockRaw then
         afterQty = redis.call('INCRBY', stockKey, 1)
     end

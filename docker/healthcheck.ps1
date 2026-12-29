@@ -28,5 +28,10 @@ Check-TcpPort "Redis 7" 6379
 Check-TcpPort "Kafka (KRaft)" 9092
 Check-Endpoint "Prometheus" "http://127.0.0.1:9090/-/healthy"
 Check-Endpoint "Grafana" "http://127.0.0.1:3000/api/health"
+Check-Endpoint "OpenResty Lua" "http://127.0.0.1:8080/healthz"
+Check-Endpoint "OpenResty upstream" "http://127.0.0.1:8080/actuator/health"
+docker compose exec -T canal-server curl -fsS --max-time 5 http://127.0.0.1:11112/metrics |
+    Select-String '^canal_instance_subscriptions.*spotwave.* [1-9]' -Quiet |
+    ForEach-Object { if ($_) { Write-Host "[PASS] Canal subscription" } else { Write-Warning "Canal subscription unavailable" } }
 Check-Endpoint "SpotWave Health" "$AppUrl/actuator/health"
 Check-Endpoint "SpotWave Prometheus" "$AppUrl/actuator/prometheus"

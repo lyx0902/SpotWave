@@ -36,7 +36,11 @@ public class VoucherOrderRouterService extends ServiceImpl<VoucherOrderRouterMap
         if (orderId == null) {
             return null;
         }
-        return lambdaQuery().eq(VoucherOrderRouter::getOrderId, orderId).one();
+        VoucherOrderRouter route = lambdaQuery().eq(VoucherOrderRouter::getOrderId, orderId).one();
+        if (route != null && (route.getUserId() == null || route.getVoucherId() == null)) {
+            throw new IllegalStateException("Incomplete shard route for order " + orderId);
+        }
+        return route;
     }
 
     public OrderRouterVo toRouterVo(VoucherOrderRouter router) {

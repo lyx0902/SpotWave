@@ -33,7 +33,7 @@
     </header>
 
     <main class="sw-main">
-      <router-view />
+      <router-view :key="['ShopList', 'ShopDetail'].includes($route.name) ? $route.fullPath : $route.name" />
     </main>
 
     <AiAssistantWidget />

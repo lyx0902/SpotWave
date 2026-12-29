@@ -53,23 +53,19 @@ public class CanalBinlogConsumer {
 
     @KafkaListener(
             topics = "${spotwave.canal-sync.topic:spotwave-canal-binlog}",
-            groupId = "spotwave-canal-binlog-sync-group"
+            groupId = "spotwave-canal-binlog-sync-group",
+            autoStartup = "${spotwave.canal-sync.enabled:true}",
+            concurrency = "1",
+            containerPostProcessor = "canalRecovery"
     )
     public void onBinlogRecord(ConsumerRecord<String, String> record, Acknowledgment acknowledgment) {
-        try {
-            if (!properties.isEnabled() || record == null || record.value() == null || record.value().isBlank()) {
-                return;
-            }
-            CanalBinlogMessage message = JSON.parseObject(record.value(), CanalBinlogMessage.class);
-            processBinlogMessage(message);
-        } catch (Exception ex) {
-            log.error("Failed to process Canal Binlog Kafka record offset={}: {}",
-                    record == null ? -1 : record.offset(), ex.getMessage(), ex);
-        } finally {
-            if (acknowledgment != null) {
-                acknowledgment.acknowledge();
-            }
+        if (!properties.isEnabled()) throw new IllegalStateException("Canal sync disabled");
+        CanalBinlogMessage message = JSON.parseObject(record.value(), CanalBinlogMessage.class);
+        if (message == null || message.getTable() == null || message.getType() == null) {
+            throw new IllegalArgumentException("Incomplete Canal record");
         }
+        processBinlogMessage(message);
+        acknowledgment.acknowledge();
     }
 
     public int processBinlogMessage(CanalBinlogMessage msg) {
@@ -79,7 +75,7 @@ public class CanalBinlogConsumer {
         String table = msg.getTable();
         String opType = msg.getType() == null ? "" : msg.getType().toUpperCase();
         if (table == null || msg.getData() == null || msg.getData().isEmpty()) {
-            return 0;
+            throw new IllegalArgumentException("Missing Canal row data");
         }
 
         int processed = 0;
@@ -87,27 +83,25 @@ public class CanalBinlogConsumer {
             for (Map<String, String> row : msg.getData()) {
                 Long shopId = parseLong(row.get("id"));
                 if (shopId == null) {
-                    continue;
+                    throw new IllegalArgumentException("Invalid Canal primary key for " + table);
                 }
                 handleShopChange(shopId, opType);
                 processed++;
             }
-        } else if (table.toLowerCase().startsWith("tb_seckill_voucher")) {
+        } else if (table.matches("(?i)tb_seckill_voucher(_[0-9]+)?")) {
             for (Map<String, String> row : msg.getData()) {
                 Long voucherId = parseLong(row.get("voucher_id"));
                 if (voucherId == null) {
-                    continue;
+                    throw new IllegalArgumentException("Invalid Canal primary key for " + table);
                 }
                 handleVoucherChange(voucherId, opType);
                 processed++;
             }
-        } else if (table.toLowerCase().startsWith("tb_voucher")
-                && !table.toLowerCase().startsWith("tb_voucher_order")
-                && !table.toLowerCase().startsWith("tb_voucher_reconcile")) {
+        } else if (table.matches("(?i)tb_voucher(_[0-9]+)?")) {
             for (Map<String, String> row : msg.getData()) {
                 Long voucherId = parseLong(row.get("id"));
                 if (voucherId == null) {
-                    continue;
+                    throw new IllegalArgumentException("Invalid Canal primary key for " + table);
                 }
                 handleVoucherChange(voucherId, opType);
                 processed++;
@@ -118,13 +112,12 @@ public class CanalBinlogConsumer {
 
     private void handleShopChange(Long shopId, String opType) {
         shopService.evictShopCache(shopId);
-        if (!"DELETE".equals(opType)) {
-            Shop latest = shopMapper.selectById(shopId);
-            if (latest != null) {
-                shopService.writeShopCache(latest);
-            }
+        // Replays may arrive after a delete/reinsert. Always use current state.
+        Shop latest = shopMapper.selectById(shopId);
+        if (latest != null) {
+            shopService.writeShopCache(latest);
         }
-        cacheInvalidateProducer.broadcastVoucherEvict(null, shopId, "CANAL_SHOP_" + opType, 0L);
+        cacheInvalidateProducer.broadcastSync(null, shopId, "CANAL_SHOP_" + opType, 0L);
         evictOpenRestyShopEdgeCache(shopId);
         log.info("Canal synced tb_shop change: shopId={}, op={}", shopId, opType);
     }
@@ -132,21 +125,19 @@ public class CanalBinlogConsumer {
     private void handleVoucherChange(Long voucherId, String opType) {
         seckillVoucherLocalCache.evict(voucherId);
         redisCache.delete(RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_VOUCHER_META, voucherId));
-        if ("DELETE".equals(opType)) {
+        Voucher v = voucherMapper.selectById(voucherId);
+        SeckillVoucher sv = seckillVoucherMapper.selectById(voucherId);
+        if (v != null && sv != null) {
+            seckillVoucherService.warmSeckillVoucher(v, sv, false);
+        } else if ("DELETE".equals(opType)) {
             redisCache.delete(RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_STOCK, voucherId));
-        } else {
-            Voucher v = voucherMapper.selectById(voucherId);
-            SeckillVoucher sv = seckillVoucherMapper.selectById(voucherId);
-            if (v != null && sv != null) {
-                seckillVoucherService.warmSeckillVoucher(v, sv, false);
-            }
         }
-        cacheInvalidateProducer.broadcastVoucherEvict(voucherId, null, "CANAL_VOUCHER_" + opType, 0L);
+        cacheInvalidateProducer.broadcastSync(voucherId, null, "CANAL_VOUCHER_" + opType, 0L);
         log.info("Canal synced voucher change: voucherId={}, op={}", voucherId, opType);
     }
 
     private void evictOpenRestyShopEdgeCache(Long shopId) {
-        if (!properties.isOpenrestyEvictEnabled() || properties.getOpenrestyEvictUrl() == null) {
+        if (!properties.isOpenrestyEvictEnabled()) {
             return;
         }
         try {
@@ -155,9 +146,13 @@ public class CanalBinlogConsumer {
                     .timeout(Duration.ofSeconds(2))
                     .GET()
                     .build();
-            httpClient.sendAsync(req, HttpResponse.BodyHandlers.discarding());
-        } catch (Exception ex) {
-            log.debug("OpenResty edge cache eviction skipped for shopId={}: {}", shopId, ex.getMessage());
+            int status = httpClient.send(req, HttpResponse.BodyHandlers.discarding()).statusCode();
+            if (status != 200) throw new IllegalStateException("OpenResty eviction HTTP " + status);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted during edge eviction", ex);
+        } catch (java.io.IOException ex) {
+            throw new IllegalStateException("OpenResty eviction failed", ex);
         }
     }
 

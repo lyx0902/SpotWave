@@ -1,0 +1,22 @@
+groups:
+  - name: spotwave-cdc
+    rules:
+      - alert: CanalInstanceUnavailable
+        expr: up{job="canal"} == 0 or absent(canal_instance_subscriptions{destination="spotwave"} > 0)
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "Check Canal instance, binlog position and MySQL connection"}
+      - alert: CanalNotAcknowledging
+        expr: canal_instance_store_produce_seq - on(destination) canal_instance_store_consume_seq > 0
+        for: 3m
+        labels: {severity: warning}
+        annotations: {summary: "Canal backlog persists. Check Kafka delivery"}
+      - alert: CanalDeadLetter
+        expr: increase(spotwave_canal_dead_letters_total[5m]) > 0
+        labels: {severity: critical}
+        annotations: {summary: "Inspect spotwave-canal-binlog.dlq and replay after repair"}
+      - alert: OpenRestyUnavailable
+        expr: up{job="openresty"} == 0 or absent(spotwave_edge_ready == 1)
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "Check OpenResty HTTP and Lua shared dictionaries"}

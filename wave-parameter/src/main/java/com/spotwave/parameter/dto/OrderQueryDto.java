@@ -24,6 +24,8 @@ public class OrderQueryDto implements Serializable {
     private Long userId;
     private Long voucherId;
     private Integer status;
+    @Builder.Default
     private Integer pageNum = 1;
+    @Builder.Default
     private Integer pageSize = 10;
 }

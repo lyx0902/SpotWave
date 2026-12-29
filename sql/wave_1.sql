@@ -229,7 +229,8 @@ CREATE TABLE `tb_voucher_order_0` (
     `close_time`            DATETIME         DEFAULT NULL COMMENT '关单时间',
     `update_time`           DATETIME         NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_order_user_voucher_0` (`user_id`, `voucher_id`, `status`),
+    `active_guard` TINYINT GENERATED ALWAYS AS (CASE WHEN `status` IN (1, 2, 6) THEN 1 ELSE NULL END) VIRTUAL,
+    UNIQUE KEY `uk_order_user_voucher_0` (`user_id`, `voucher_id`, `active_guard`),
     KEY `idx_order_user_0` (`user_id`),
     KEY `idx_order_reconcile_0` (`reconciliation_status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='优惠券订单分片表_0';

@@ -23,9 +23,10 @@ ngx.header["X-SpotWave-Cache"] = "MISS-OPENRESTY"
 ngx.header["Content-Type"] = "application/json; charset=utf-8"
 
 if res.status == 200 and res.body and #res.body > 0 then
-    cache:set(cache_key, res.body, 60)
-elseif res.status == 404 then
-    cache:set(cache_key, res.body, 15)
+    local payload = require("cjson.safe").decode(res.body)
+    if type(payload) == "table" and payload.success == true then
+        cache:set(cache_key, res.body, 60)
+    end
 end
 
 ngx.say(res.body)

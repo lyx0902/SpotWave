@@ -27,6 +27,8 @@ public class HybridSearchDto implements Serializable {
     private Double radiusKm;
     private Long maxAvgPrice;
     private Integer minScore;
+    @Builder.Default
     private Integer pageNum = 1;
+    @Builder.Default
     private Integer pageSize = 10;
 }

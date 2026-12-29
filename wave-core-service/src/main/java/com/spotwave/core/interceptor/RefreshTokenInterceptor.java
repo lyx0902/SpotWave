@@ -26,17 +26,24 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
     public boolean preHandle(@NonNull HttpServletRequest request,
                              @NonNull HttpServletResponse response,
                              @NonNull Object handler) {
+        UserHolder.removeUser();
         String token = extractToken(request);
         if (token == null || token.isBlank()) {
             return true;
         }
         RedisKeyBuild tokenKey = RedisKeyBuild.createRedisKey(RedisKeyManage.LOGIN_USER_TOKEN, token);
-        UserDto user = redisCache.getJson(tokenKey, UserDto.class);
-        if (user == null) {
+        UserDto user;
+        try {
+            user = redisCache.getJson(tokenKey, UserDto.class);
+        } catch (com.alibaba.fastjson2.JSONException malformedSession) {
             return true;
         }
-        UserHolder.saveUser(user);
-        redisCache.expire(tokenKey, WaveConstants.LOGIN_USER_TTL_MINUTES, TimeUnit.MINUTES);
+        if (user == null || user.getId() == null || user.getId() <= 0) {
+            return true;
+        }
+        if (Boolean.TRUE.equals(redisCache.expire(tokenKey, WaveConstants.LOGIN_USER_TTL_MINUTES, TimeUnit.MINUTES))) {
+            UserHolder.saveUser(user);
+        }
         return true;
     }
 

@@ -2,6 +2,11 @@ package com.spotwave.core.service;
 
 import com.alibaba.fastjson2.JSON;
 import com.spotwave.common.enums.BaseCode;
+import com.spotwave.common.enums.BusinessType;
+import com.spotwave.common.enums.LogType;
+import com.spotwave.common.enums.ReconciliationStatus;
+import com.spotwave.common.enums.SeckillOrderOperate;
+import com.spotwave.core.entity.SeckillVoucher;
 import com.spotwave.common.enums.OrderStatus;
 import com.spotwave.common.exception.BaseException;
 import com.spotwave.common.util.DateUtils;
@@ -201,6 +206,8 @@ class OrderStateMachineAndTimeoutTest {
                 eq(OrderStatus.UNPAID.getCode()), eq(OrderStatus.TIMEOUT_CLOSED.getCode()),
                 any(LocalDateTime.class))).thenReturn(1);
 
+        when(svMapper.restoreStock(2003L, 1)).thenReturn(1);
+        when(svMapper.selectById(2003L)).thenReturn(SeckillVoucher.builder().stock(100).build());
         OrderTimeoutCloseConsumerTask task = new OrderTimeoutCloseConsumerTask(service, props);
         OrderTimeoutMessageDto payload = OrderTimeoutMessageDto.builder()
                 .orderId(90002L).userId(1001L).voucherId(2003L).shopId(3L).traceId("tr-timeout")
@@ -208,6 +215,41 @@ class OrderStateMachineAndTimeoutTest {
         task.execute(JSON.toJSONString(payload));
 
         verify(svMapper, times(1)).restoreStock(2003L, 1);
+        verify(reconcileLogService).recordLog(eq(90002L), eq(1001L), eq(2003L), eq(""),
+                eq(99), eq(1), eq(100), eq("tr-timeout"), eq(LogType.CANCEL_RESTORE),
+                eq(BusinessType.ORDER_TIMEOUT), eq(ReconciliationStatus.MATCHED), anyString());
         verify(autoIssueService, times(1)).notifySubscribersOnStockAvailable(2003L, 1, "ORDER_TIMEOUT_CLOSE");
+    }
+
+    @Test
+    void missingInventoryMustAbortBeforeRedisRestore() {
+        var service = mock(VoucherOrderService.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+        var mapper = mock(VoucherOrderMapper.class);
+        var stock = mock(SeckillVoucherMapper.class);
+        ReflectionTestUtils.setField(service, "baseMapper", mapper);
+        ReflectionTestUtils.setField(service, "seckillVoucherMapper", stock);
+        org.mockito.Mockito.doReturn(VoucherOrder.builder().status(OrderStatus.UNPAID.getCode()).build())
+                .when(service).findShardedOrder(7L, 1000L, 2001L);
+        when(mapper.casCloseOrder(eq(7L), eq(1000L), eq(2001L), anyInt(), anyInt(), any())).thenReturn(1);
+        when(stock.restoreStock(2001L, 1)).thenReturn(0);
+        assertThrows(IllegalStateException.class, () -> service.closeTimeoutOrder(7L, 1000L, 2001L, "trace"));
+        verify(service, never()).executeRollbackLua(anyLong(), anyLong(), anyLong(), anyString(), any());
+    }
+
+    @Test
+    void redisCompensationLogsActualDeltaAndZeroForReplay() {
+        var service = org.mockito.Mockito.mock(VoucherOrderService.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+        var logs = mock(VoucherReconcileLogService.class);
+        ReflectionTestUtils.setField(service, "reconcileLogService", logs);
+        ReflectionTestUtils.setField(service, "localCache", new SeckillVoucherLocalCache());
+        var operation = SeckillOrderOperate.CANCEL_RESTORE;
+        org.mockito.Mockito.doReturn(List.of(1L, 99L, 100L, 0L), List.of(1L, 100L, 100L, 0L))
+                .when(service).executeRollbackLua(2001L, 1000L, 7L, "trace", operation);
+        for (int before : List.of(99, 100)) {
+            assertTrue(service.rollbackFailedSeckillOrder(7L, 1000L, 2001L, "trace", operation, "test"));
+            verify(logs).recordLog(eq(7L), eq(1000L), eq(2001L), eq(""), eq(before), eq(100 - before),
+                    eq(100), eq("trace"), eq(LogType.MANUAL_COMPENSATE), eq(BusinessType.RECONCILIATION),
+                    eq(ReconciliationStatus.COMPENSATED), anyString());
+        }
     }
 }

@@ -79,13 +79,13 @@ public class VoucherOrderController {
     @Operation(summary = "仅凭订单号通过订单路由表精准查单")
     @GetMapping("/{orderId}")
     public ApiResult<VoucherOrderVo> queryByOrderId(@PathVariable("orderId") Long orderId) {
-        return ApiResult.ok(voucherOrderService.queryOrderByOrderId(orderId));
+        return ApiResult.ok(voucherOrderService.queryOrderByOrderId(orderId, UserHolder.getUserId()));
     }
 
     @Operation(summary = "查询订单分片路由映射(tb_voucher_order_router)")
     @GetMapping("/router/{orderId}")
     public ApiResult<OrderRouterVo> queryOrderRouter(@PathVariable("orderId") Long orderId) {
-        return ApiResult.ok(voucherOrderService.queryOrderRouter(orderId));
+        return ApiResult.ok(voucherOrderService.queryOrderRouter(orderId, UserHolder.getUserId()));
     }
 
     @Operation(summary = "查询当前用户的订单列表")
@@ -102,9 +102,7 @@ public class VoucherOrderController {
     @Operation(summary = "条件查询订单列表")
     @PostMapping("/query")
     public ApiResult<List<VoucherOrderVo>> queryOrders(@RequestBody OrderQueryDto query) {
-        if (query.getUserId() == null && query.getOrderId() == null) {
-            query.setUserId(UserHolder.getUserId());
-        }
+        query.setUserId(UserHolder.getUserId());
         return ApiResult.ok(voucherOrderService.queryOrders(query));
     }
 
@@ -139,6 +137,7 @@ public class VoucherOrderController {
     @Operation(summary = "分页查询秒杀库存对账流水(tb_voucher_reconcile_log)")
     @PostMapping("/reconcile/logs")
     public ApiResult<List<ReconcileLogVo>> queryReconcileLogs(@RequestBody ReconcileLogQueryDto query) {
+        query.setUserId(UserHolder.getUserId());
         return ApiResult.ok(reconcileLogService.queryLogs(query));
     }
 

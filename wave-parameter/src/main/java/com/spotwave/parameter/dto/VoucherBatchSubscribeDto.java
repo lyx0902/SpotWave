@@ -27,5 +27,6 @@ public class VoucherBatchSubscribeDto implements Serializable {
 
     private Long shopId;
 
+    @Builder.Default
     private String channel = "SITE_INBOX";
 }

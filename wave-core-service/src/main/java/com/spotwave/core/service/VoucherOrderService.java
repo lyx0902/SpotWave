@@ -176,6 +176,8 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
      * Step 1: Issues a front-loaded qualification access token after verifying member level and activity rate limits.
      */
     public SeckillAccessTokenVo acquireAccessToken(Long userId, Long voucherId) {
+        requireUser(userId);
+        if (voucherId == null) throw new BaseException(BaseCode.PARAMETER_ERROR);
         SeckillVoucherCacheValue meta = seckillVoucherService.loadVoucherMeta(voucherId);
         int memberLevel = userInfoService.getMemberLevel(userId);
         enforceRateLimits(userId, voucherId, memberLevel);
@@ -200,6 +202,8 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
      */
     @RepeatExecuteLimit(name = RepeatExecuteLimitConstants.SECKILL_ORDER, keys = {"#userId", "#dto.voucherId"}, durationTime = 3L)
     public Long seckillVoucher(Long userId, SeckillOrderDto dto) {
+        requireUser(userId);
+        if (dto == null || dto.getVoucherId() == null) throw new BaseException(BaseCode.PARAMETER_ERROR);
         Long voucherId = dto.getVoucherId();
         int memberLevel = userInfoService.getMemberLevel(userId);
 
@@ -239,7 +243,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
             if (dbVoucher == null || dbSv == null) {
                 throw new BaseException(BaseCode.VOUCHER_NOT_EXIST);
             }
-            meta = seckillVoucherService.warmSeckillVoucher(dbVoucher, dbSv, true);
+            meta = seckillVoucherService.warmSeckillVoucher(dbVoucher, dbSv, false);
             luaResult = executeSeckillLua(meta, userId, orderId, traceId);
             resultCode = parseLuaLong(luaResult, 0, -1L);
         }
@@ -249,7 +253,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
         int afterQty = (int) parseLuaLong(luaResult, 2, 0L);
 
         // 5. Write PROCESSING status for frontend polling modal
-        savePollingStatus(orderId, voucherId, "PROCESSING", OrderStatus.UNPAID.getCode(),
+        savePollingStatus(userId, orderId, voucherId, "PROCESSING", OrderStatus.UNPAID.getCode(),
                 BaseCode.SECKILL_PROCESSING.getMsg(), false);
 
         // 6. Dispatch asynchronous sharded order creation via Kafka
@@ -283,15 +287,15 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
     @Transactional(rollbackFor = Exception.class)
     public void createShardedOrderFromMessage(MessageExtend<SeckillOrderMessage> envelope) {
         SeckillOrderMessage msg = envelope.getBody();
-        if (msg == null || msg.getOrderId() == null) {
-            return;
+        if (msg == null || msg.getOrderId() == null || msg.getUserId() == null || msg.getVoucherId() == null) {
+            throw new BaseException(BaseCode.PARAMETER_ERROR);
         }
 
         // Idempotent DB check via router
         VoucherOrderRouter existingRoute = orderRouterService.findByOrderId(msg.getOrderId());
         if (existingRoute != null) {
-            savePollingStatus(msg.getOrderId(), msg.getVoucherId(), "CONFIRMED",
-                    OrderStatus.UNPAID.getCode(), "抢购成功，订单已生成", true);
+            // A delayed duplicate must never turn a closed/refunded order back into CONFIRMED.
+            checkOwner(existingRoute, msg.getUserId());
             return;
         }
 
@@ -302,7 +306,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
                 .in(VoucherOrder::getStatus, List.of(OrderStatus.UNPAID.getCode(), OrderStatus.PAID.getCode(), OrderStatus.VERIFIED.getCode()))
                 .count();
         if (duplicateActive > 0) {
-            savePollingStatus(msg.getOrderId(), msg.getVoucherId(), "FAILED",
+            savePollingStatus(msg.getUserId(), msg.getOrderId(), msg.getVoucherId(), "FAILED",
                     null, BaseCode.SECKILL_REPEAT_ORDER.getMsg(), false);
             return;
         }
@@ -342,7 +346,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
                 "Kafka async seckill order persisted"
         );
 
-        savePollingStatus(msg.getOrderId(), msg.getVoucherId(), "CONFIRMED",
+        savePollingStatus(msg.getUserId(), msg.getOrderId(), msg.getVoucherId(), "CONFIRMED",
                 OrderStatus.UNPAID.getCode(), "恭喜您，抢购成功！", true);
 
         if (msg.getShopId() != null) {
@@ -353,7 +357,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
     }
 
     /**
-     * Enqueues a 15-minute delayed auto-close task into the partitioned Redisson delay queue (U2).
+     * Enqueues a delayed auto-close task into the partitioned Redisson delay queue (U2).
      */
     public void enqueueOrderTimeoutCloseTask(SeckillOrderMessage msg) {
         if (orderTimeoutProperties == null || !orderTimeoutProperties.isEnabled() || delayQueueContext == null) {
@@ -440,7 +444,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
             throw new BaseException(BaseCode.CONFLICT, "支付与关单发生并发冲突，CAS 状态更新未生效");
         }
 
-        savePollingStatus(order.getId(), order.getVoucherId(), "CONFIRMED",
+        savePollingStatus(order.getUserId(), order.getId(), order.getVoucherId(), "CONFIRMED",
                 OrderStatus.PAID.getCode(), "订单支付成功", true);
 
         return OrderPaymentVo.builder()
@@ -458,11 +462,12 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
      */
     @Transactional(rollbackFor = Exception.class)
     public OrderPaymentVo simulatePayOrder(Long currentUserId, Long orderId, Integer payType) {
+        requireUser(currentUserId);
         VoucherOrderRouter router = orderRouterService.findByOrderId(orderId);
         if (router == null) {
             throw new BaseException(BaseCode.ORDER_NOT_EXIST);
         }
-        if (currentUserId != null && !currentUserId.equals(router.getUserId())) {
+        if (!currentUserId.equals(router.getUserId())) {
             throw new BaseException(BaseCode.FORBIDDEN, "无权支付他人订单");
         }
         Voucher voucher = voucherMapper.selectById(router.getVoucherId());
@@ -504,8 +509,8 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
 
         restoreInventoryAndNotify(orderId, userId, voucherId,
                 traceId == null ? "timeout-" + orderId : traceId,
-                BusinessType.ORDER_TIMEOUT, "15分钟超时未支付自动关单并回补库存", "ORDER_TIMEOUT_CLOSE");
-        savePollingStatus(orderId, voucherId, "TIMEOUT_CLOSED",
+                BusinessType.ORDER_TIMEOUT, "超时未支付自动关单并回补库存", "ORDER_TIMEOUT_CLOSE");
+        savePollingStatus(userId, orderId, voucherId, "TIMEOUT_CLOSED",
                 OrderStatus.TIMEOUT_CLOSED.getCode(), "订单超时未支付已自动关闭", false);
         return true;
     }
@@ -515,11 +520,12 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
      */
     @Transactional(rollbackFor = Exception.class)
     public VoucherOrderVo refundOrder(Long currentUserId, Long orderId, String reason) {
+        requireUser(currentUserId);
         VoucherOrderRouter router = orderRouterService.findByOrderId(orderId);
         if (router == null) {
             throw new BaseException(BaseCode.ORDER_NOT_EXIST);
         }
-        if (currentUserId != null && !currentUserId.equals(router.getUserId())) {
+        if (!currentUserId.equals(router.getUserId())) {
             throw new BaseException(BaseCode.FORBIDDEN, "无权退款他人订单");
         }
         VoucherOrder order = findShardedOrder(orderId, router.getUserId(), router.getVoucherId());
@@ -544,10 +550,13 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
         String traceId = "refund-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         restoreInventoryAndNotify(order.getId(), order.getUserId(), order.getVoucherId(), traceId,
                 BusinessType.ORDER_CANCEL, reason == null ? "用户申请退款并回补库存" : reason, "ORDER_REFUND");
+        savePollingStatus(currentUserId, orderId, order.getVoucherId(), "REFUNDED",
+                order.getStatus(), "已退款", false);
         return toOrderVo(order);
     }
 
     protected VoucherOrder findShardedOrder(Long orderId, Long userId, Long voucherId) {
+        if (orderId == null || userId == null || voucherId == null) throw new BaseException(BaseCode.PARAMETER_ERROR);
         return lambdaQuery()
                 .eq(VoucherOrder::getId, orderId)
                 .eq(VoucherOrder::getUserId, userId)
@@ -562,10 +571,23 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
                                            BusinessType businessType,
                                            String remark,
                                            String wakeupSource) {
-        seckillVoucherMapper.restoreStock(voucherId, 1);
+        if (seckillVoucherMapper.restoreStock(voucherId, 1) != 1) {
+            throw new IllegalStateException("Missing inventory row for voucher " + voucherId);
+        }
+        // The transaction still holds the UPDATE lock. Redis may include other in-flight purchases.
+        SeckillVoucher restored = seckillVoucherMapper.selectById(voucherId);
+        if (restored == null || restored.getStock() == null || restored.getStock() < 1) {
+            throw new IllegalStateException("Invalid restored stock for voucher " + voucherId);
+        }
+        int afterQty = restored.getStock();
+        ReconciliationStatus reconciliation = ReconciliationStatus.MATCHED;
         try {
-            executeRollbackLua(voucherId, userId, orderId, traceId, SeckillOrderOperate.CANCEL_RESTORE);
+            List<Object> result = executeRollbackLua(voucherId, userId, orderId, traceId, SeckillOrderOperate.CANCEL_RESTORE);
+            if (parseLuaLong(result, 0, -1L) != 1L) {
+                throw new IllegalStateException("Redis restoration not confirmed");
+            }
         } catch (Exception ex) {
+            reconciliation = ReconciliationStatus.DISCREPANCY_DETECTED;
             RollbackFailureLog fail = rollbackFailureLogService.recordFailure(
                     orderId, userId, voucherId, traceId,
                     SeckillOrderOperate.CANCEL_RESTORE, ex.getMessage(), Map.of("source", wakeupSource)
@@ -573,8 +595,8 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
             rollbackAlertService.notifyRollbackFailure(fail, SeckillOrderOperate.CANCEL_RESTORE);
         }
         reconcileLogService.recordLog(
-                orderId, userId, voucherId, "", 0, 1, 0, traceId,
-                LogType.CANCEL_RESTORE, businessType, ReconciliationStatus.MATCHED, remark
+                orderId, userId, voucherId, "", afterQty - 1, 1, afterQty, traceId,
+                LogType.CANCEL_RESTORE, businessType, reconciliation, remark
         );
         localCache.evict(voucherId);
         Voucher voucher = voucherMapper.selectById(voucherId);
@@ -594,14 +616,24 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
                                               String traceId,
                                               SeckillOrderOperate operate,
                                               String reason) {
-        savePollingStatus(orderId, voucherId, "FAILED", null, "抢购失败：" + reason, false);
+        if (operate != SeckillOrderOperate.CANCEL_RESTORE) {
+            savePollingStatus(userId, orderId, voucherId, "FAILED", null, "抢购失败：" + reason, false);
+        }
         try {
-            executeRollbackLua(voucherId, userId, orderId, traceId, operate);
+            List<Object> result = executeRollbackLua(voucherId, userId, orderId, traceId, operate);
+            if (parseLuaLong(result, 0, -1L) != 1L || result.size() < 3) {
+                throw new IllegalStateException("Redis rollback not confirmed");
+            }
             localCache.evict(voucherId);
+            int before = Math.toIntExact(parseLuaLong(result, 1, -1L));
+            int after = Math.toIntExact(parseLuaLong(result, 2, -1L));
+            boolean restore = operate == SeckillOrderOperate.CANCEL_RESTORE;
+            // -1 means absent/invalidated. A deduplicated replay has no stock delta.
+            int delta = before >= 0 && after >= 0 ? after - before : 0;
             reconcileLogService.recordLog(
-                    orderId, userId, voucherId, "", 0, 1, 0, traceId,
-                    operate == SeckillOrderOperate.CANCEL_RESTORE ? LogType.CANCEL_RESTORE : LogType.ROLLBACK,
-                    operate == SeckillOrderOperate.CANCEL_RESTORE ? BusinessType.ORDER_CANCEL : BusinessType.SECKILL_ORDER,
+                    orderId, userId, voucherId, "", before, delta, after, traceId,
+                    restore ? LogType.MANUAL_COMPENSATE : LogType.ROLLBACK,
+                    restore ? BusinessType.RECONCILIATION : BusinessType.SECKILL_ORDER,
                     ReconciliationStatus.COMPENSATED,
                     "Redis rollback executed: " + reason
             );
@@ -628,27 +660,42 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
     /**
      * Polling endpoint used by the frontend "抢购处理中" dialog to confirm real DB order creation.
      */
+    private static void requireUser(Long userId) {
+        if (userId == null || userId <= 0) throw new BaseException(BaseCode.UNAUTHORIZED);
+    }
+
+    private static void checkOwner(VoucherOrderRouter router, Long userId) {
+        if (router.getVoucherId() == null || !userId.equals(router.getUserId())) {
+            throw new BaseException(BaseCode.ORDER_NOT_EXIST);
+        }
+    }
+
     public OrderStatusVo queryOrderStatus(Long orderId, Long userId) {
-        RedisKeyBuild statusKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_ORDER_STATUS, orderId);
+        requireUser(userId);
+        RedisKeyBuild statusKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_ORDER_STATUS, userId + ":" + orderId);
         OrderStatusVo cached = redisCache.getJson(statusKey, OrderStatusVo.class);
-        if (cached != null && ("CONFIRMED".equals(cached.getState()) || "FAILED".equals(cached.getState()))) {
+        if (cached != null && !"PROCESSING".equals(cached.getState())) {
             return cached;
         }
         VoucherOrderRouter router = orderRouterService.findByOrderId(orderId);
         if (router != null) {
+            checkOwner(router, userId);
             VoucherOrder order = lambdaQuery()
                     .eq(VoucherOrder::getId, orderId)
                     .eq(VoucherOrder::getUserId, router.getUserId())
                     .eq(VoucherOrder::getVoucherId, router.getVoucherId())
                     .one();
             if (order != null) {
+                OrderStatus state = OrderStatus.fromCode(order.getStatus());
+                boolean closed = state == OrderStatus.CANCELLED || state == OrderStatus.TIMEOUT_CLOSED
+                        || state == OrderStatus.REFUNDED;
                 OrderStatusVo confirmed = OrderStatusVo.builder()
                         .orderId(orderId)
                         .voucherId(order.getVoucherId())
-                        .state(OrderStatus.CANCELLED.getCode().equals(order.getStatus()) ? "CANCELLED" : "CONFIRMED")
+                        .state(closed ? state.name() : "CONFIRMED")
                         .orderStatus(order.getStatus())
-                        .message(OrderStatus.CANCELLED.getCode().equals(order.getStatus()) ? "订单已取消" : "恭喜您，抢购成功！")
-                        .confirmed(!OrderStatus.CANCELLED.getCode().equals(order.getStatus()))
+                        .message(closed ? state.getDesc() : "恭喜您，抢购成功！")
+                        .confirmed(!closed)
                         .build();
                 redisCache.setJson(statusKey, confirmed, 24L, TimeUnit.HOURS);
                 return confirmed;
@@ -668,11 +715,13 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
     /**
      * Looks up a sharded order solely by {@code orderId} via {@code tb_voucher_order_router}.
      */
-    public VoucherOrderVo queryOrderByOrderId(Long orderId) {
+    public VoucherOrderVo queryOrderByOrderId(Long orderId, Long userId) {
+        requireUser(userId);
         VoucherOrderRouter router = orderRouterService.findByOrderId(orderId);
         if (router == null) {
             throw new BaseException(BaseCode.ORDER_ROUTER_NOT_EXIST);
         }
+        checkOwner(router, userId);
         VoucherOrder order = lambdaQuery()
                 .eq(VoucherOrder::getId, orderId)
                 .eq(VoucherOrder::getUserId, router.getUserId())
@@ -684,20 +733,23 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
         return toOrderVo(order);
     }
 
-    public OrderRouterVo queryOrderRouter(Long orderId) {
+    public OrderRouterVo queryOrderRouter(Long orderId, Long userId) {
+        requireUser(userId);
         VoucherOrderRouter router = orderRouterService.findByOrderId(orderId);
         if (router == null) {
             throw new BaseException(BaseCode.ORDER_ROUTER_NOT_EXIST);
         }
+        checkOwner(router, userId);
         return orderRouterService.toRouterVo(router);
     }
 
     public List<VoucherOrderVo> queryOrders(OrderQueryDto query) {
+        requireUser(query.getUserId());
         if (query.getOrderId() != null) {
-            return List.of(queryOrderByOrderId(query.getOrderId()));
+            return List.of(queryOrderByOrderId(query.getOrderId(), query.getUserId()));
         }
         List<VoucherOrder> list = lambdaQuery()
-                .eq(query.getUserId() != null, VoucherOrder::getUserId, query.getUserId())
+                .eq(VoucherOrder::getUserId, query.getUserId())
                 .eq(query.getVoucherId() != null, VoucherOrder::getVoucherId, query.getVoucherId())
                 .eq(query.getStatus() != null, VoucherOrder::getStatus, query.getStatus())
                 .orderByDesc(VoucherOrder::getCreateTime)
@@ -711,6 +763,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
      */
     @Transactional(rollbackFor = Exception.class)
     public VoucherOrderVo cancelOrder(Long currentUserId, OrderCancelDto dto) {
+        requireUser(currentUserId);
         ServiceLockTool lockTool = serviceLockToolProvider.getIfAvailable();
         if (lockTool != null) {
             return lockTool.execute(LockType.REENTRANT, LockConstants.SECKILL_ORDER_CANCEL,
@@ -724,7 +777,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
         if (router == null) {
             throw new BaseException(BaseCode.ORDER_NOT_EXIST);
         }
-        if (currentUserId != null && !currentUserId.equals(router.getUserId())) {
+        if (!currentUserId.equals(router.getUserId())) {
             throw new BaseException(BaseCode.ORDER_CANCEL_FORBIDDEN);
         }
         VoucherOrder order = lambdaQuery()
@@ -757,7 +810,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
                 BusinessType.ORDER_CANCEL,
                 dto.getReason() == null ? "用户主动取消订单并释放库存" : dto.getReason(),
                 "ORDER_CANCEL");
-        savePollingStatus(order.getId(), order.getVoucherId(), "CANCELLED",
+        savePollingStatus(order.getUserId(), order.getId(), order.getVoucherId(), "CANCELLED",
                 OrderStatus.CANCELLED.getCode(), "订单已取消", false);
         return toOrderVo(order);
     }
@@ -868,7 +921,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
         }
     }
 
-    private void savePollingStatus(Long orderId, Long voucherId, String state,
+    private void savePollingStatus(Long userId, Long orderId, Long voucherId, String state,
                                    Integer orderStatus, String message, boolean confirmed) {
         if (orderId == null) {
             return;
@@ -882,7 +935,7 @@ public class VoucherOrderService extends ServiceImpl<VoucherOrderMapper, Voucher
                 .confirmed(confirmed)
                 .build();
         redisCache.setJson(
-                RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_ORDER_STATUS, orderId),
+                RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_ORDER_STATUS, userId + ":" + orderId),
                 statusVo,
                 24L,
                 TimeUnit.HOURS

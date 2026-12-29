@@ -2,6 +2,9 @@ server:
   port: 8081
 
 spring:
+  # Quartz is transitive. Business schedules use Spring and the Redis delay queue.
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.quartz.QuartzAutoConfiguration
   application:
     name: spotwave-core-service
   datasource:
@@ -58,7 +61,7 @@ spotwave:
   canal-sync:
     enabled: true
     topic: spotwave-canal-binlog
-    openresty-evict-enabled: false
+    openresty-evict-enabled: ${SPOTWAVE_EDGE_EVICT:false}
     openresty-evict-url: http://127.0.0.1:8080/internal/cache/evict
   search:
     es:

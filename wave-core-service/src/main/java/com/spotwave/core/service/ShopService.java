@@ -118,22 +118,36 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         // L3b: Redis logical-expire cache
         RedisKeyBuild shopKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_DETAIL, id);
         String cachedJson = redisCache.get(shopKey);
-        if (cachedJson != null && !cachedJson.isBlank()) {
-            LogicalExpireData<Shop> entry = JSON.parseObject(cachedJson, new TypeReference<>() {
-            });
-            if (entry != null && entry.getData() != null) {
-                Shop shop = entry.getData();
-                localShopCache.put(id, shop);
-                recordCacheMetric("l2_redis");
-                if (entry.isExpired(DateUtils.currentEpochSecond())) {
-                    triggerAsyncRebuild(id);
-                }
-                return shop;
+        LogicalExpireData<Shop> entry = decodeShop(id, cachedJson);
+        if (entry != null) {
+            recordCacheMetric("l2_redis");
+            if (entry.isExpired(DateUtils.currentEpochSecond())) {
+                triggerAsyncRebuild(id);
+            } else {
+                localShopCache.put(id, entry.getData());
             }
+            return entry.getData();
         }
 
         // L4: DCL distributed lock cache rebuild
         return rebuildWithDclLock(id);
+    }
+
+    private static final TypeReference<LogicalExpireData<Shop>> SHOP_TYPE =
+            new TypeReference<LogicalExpireData<Shop>>() {};
+
+    private LogicalExpireData<Shop> decodeShop(Long id, String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            LogicalExpireData<Shop> entry = JSON.parseObject(raw, SHOP_TYPE.getType());
+            if (entry != null && entry.getExpireEpochSecond() != null && entry.getData() != null
+                    && id.equals(entry.getData().getId())) {
+                return entry;
+            }
+        } catch (com.alibaba.fastjson2.JSONException ignored) {
+            // An old or corrupted value is replaced only after the locked second read.
+        }
+        return null;
     }
 
     private Shop rebuildWithDclLock(Long id) {
@@ -148,18 +162,16 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
     private Shop loadAndCacheShop(Long id) {
         RedisKeyBuild shopKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_DETAIL, id);
         String recheck = redisCache.get(shopKey);
-        if (recheck != null && !recheck.isBlank()) {
-            LogicalExpireData<Shop> entry = JSON.parseObject(recheck, new TypeReference<>() {
-            });
-            if (entry != null && entry.getData() != null && !entry.isExpired(DateUtils.currentEpochSecond())) {
-                localShopCache.put(id, entry.getData());
-                return entry.getData();
-            }
+        LogicalExpireData<Shop> entry = decodeShop(id, recheck);
+        if (entry != null && !entry.isExpired(DateUtils.currentEpochSecond())) {
+            localShopCache.put(id, entry.getData());
+            return entry.getData();
         }
 
         recordCacheMetric("db_fallback");
         Shop shop = getById(id);
         if (shop == null) {
+            evictShopCache(id);
             RedisKeyBuild nullKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_NULL, id);
             redisCache.set(nullKey, "NULL", WaveConstants.CACHE_NULL_TTL_MINUTES, TimeUnit.MINUTES);
             throw new BaseException(BaseCode.SHOP_NOT_EXIST);
@@ -169,12 +181,17 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         return shop;
     }
 
+    private final java.util.Set<Long> rebuilding = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private void triggerAsyncRebuild(Long id) {
+        if (!rebuilding.add(id)) return;
         rebuildExecutor.submit(() -> {
             try {
                 rebuildWithDclLock(id);
             } catch (Exception ex) {
                 log.warn("Async logical-expire shop cache rebuild failed for shopId={}: {}", id, ex.getMessage());
+            } finally {
+                rebuilding.remove(id);
             }
         });
     }
@@ -190,6 +207,10 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         redisCache.setJson(shopKey, logicalData, REDIS_PHYSICAL_TTL_SECONDS, TimeUnit.SECONDS);
         redisCache.delete(RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_NULL, shop.getId()));
         localShopCache.put(shop.getId(), shop);
+    }
+
+    public void evictLocalShop(Long id) {
+        localShopCache.invalidate(id);
     }
 
     public void evictShopCache(Long id) {

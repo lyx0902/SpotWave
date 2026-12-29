@@ -30,9 +30,9 @@
           clearable
           size="small"
           style="width: 160px"
-          @change="reload"
+          @change="changeCategory"
         >
-          <el-option v-for="t in shopTypes" :key="t.id" :label="t.name" :value="t.id" />
+          <el-option v-for="t in shopTypes" :key="t.id" :label="t.name" :value="String(t.id)" />
         </el-select>
       </div>
     </div>
@@ -81,12 +81,25 @@ const shops = ref([])
 const loading = ref(true)
 const selectedTypeId = ref(route.query.typeId ? String(route.query.typeId) : '')
 const keyword = ref(route.query.name ? String(route.query.name) : '')
-const sortBy = ref('sold')
+const sortBy = ref(['score', 'comments', 'distance'].includes(route.query.sortBy) ? route.query.sortBy : 'sold')
+
+function changeCategory() {
+  const type = shopTypes.value.find(t => String(t.id) === selectedTypeId.value)
+  // The route key remounts the list, so a refresh or a return from details keeps this category.
+  return router.replace({
+    path: route.path,
+    query: {
+      typeId: selectedTypeId.value || undefined,
+      typeName: type?.name,
+      sortBy: sortBy.value === 'sold' ? undefined : sortBy.value
+    }
+  })
+}
 
 const pageTitle = computed(() => {
   if (keyword.value) return `搜索“${keyword.value}”`
-  if (route.query.typeName) return String(route.query.typeName)
-  return '发现本地人气好店'
+  const type = shopTypes.value.find(t => String(t.id) === selectedTypeId.value)
+  return type?.name || '发现本地人气好店'
 })
 
 function firstImage(images) {

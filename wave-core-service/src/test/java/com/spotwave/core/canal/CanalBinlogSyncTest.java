@@ -64,6 +64,18 @@ class CanalBinlogSyncTest {
         verify(localCache).evict(2001L);
         verify(svService).warmSeckillVoucher(any(Voucher.class), any(SeckillVoucher.class), eq(false));
 
+        var ack = mock(org.springframework.kafka.support.Acknowledgment.class);
+        shopUpdate.setType("DELETE");
+        var record = new org.apache.kafka.clients.consumer.ConsumerRecord<String, String>("cdc", 0, 1L,
+                null, com.alibaba.fastjson2.JSON.toJSONString(shopUpdate));
+        when(shopMapper.selectById(1L)).thenThrow(new IllegalStateException()).thenReturn(Shop.builder().id(1L).build());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> consumer.onBinlogRecord(record, ack));
+        verify(ack, never()).acknowledge();
+        consumer.onBinlogRecord(record, ack);
+        verify(shopService, org.mockito.Mockito.times(2)).writeShopCache(any(Shop.class));
+        verify(ack).acknowledge();
+
         // Disabled switch skips processing completely
         props.setEnabled(false);
         assertEquals(0, consumer.processBinlogMessage(shopUpdate));

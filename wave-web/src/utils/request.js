@@ -1,6 +1,12 @@
+import { useUserStore } from '@/stores/user'
 import axios from 'axios'
 import JSONbig from 'json-bigint'
 import { ElMessage } from 'element-plus'
+
+function expireSession(config) {
+  const store = useUserStore()
+  if (config?.headers?.authorization === store.token) store.clearAuth()
+}
 
 const JSONbigString = JSONbig({ storeAsString: true })
 
@@ -23,17 +29,8 @@ const request = axios.create({
 
 request.interceptors.request.use(
   (config) => {
-    const raw = localStorage.getItem('spotwave-user')
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw)
-        if (parsed?.token) {
-          config.headers.authorization = parsed.token
-        }
-      } catch {
-        // Ignore malformed local storage
-      }
-    }
+    const token = useUserStore().token
+    if (token) config.headers.authorization = token
     return config
   },
   (error) => Promise.reject(error)
@@ -48,7 +45,7 @@ request.interceptors.response.use(
       }
       const errMsg = payload.message || '请求失败'
       if (payload.code === 401) {
-        localStorage.removeItem('spotwave-user')
+        expireSession(response.config)
       }
       ElMessage.error(errMsg)
       return Promise.reject(new Error(errMsg))
@@ -59,7 +56,7 @@ request.interceptors.response.use(
     const status = error?.response?.status
     const msg = error?.response?.data?.message || error.message || '网络请求异常'
     if (status === 401) {
-      localStorage.removeItem('spotwave-user')
+      expireSession(error.config)
       ElMessage.warning('请先登录 SpotWave 账号')
     } else {
       ElMessage.error(msg)
