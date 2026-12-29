@@ -14,25 +14,30 @@
 ## 2. 一键复现步骤
 
 ```bash
-# 1. 拉起全套中间件
+# 1. 拉起全套中间件（MySQL 映射宿主机 13306，OpenResty 映射 8080）
 docker compose up -d
 
-# 2. 生成 5,000 名分片测试用户、SQL 与 Redis Token CSV
+# 2. 启动后端（压测 /test/shop-no-cache/1 需开启无缓存对照开关）
+# SPOTWAVE_BENCHMARK_NO_CACHE_ENDPOINT_ENABLED=true mvn -pl wave-core-service spring-boot:run
+
+# 3. 生成 5,000 名分片测试用户、SQL 与 Redis Token CSV
 python benchmark/scripts/generate_users.py --count 5000
-mysql -h127.0.0.1 -uroot -proot < benchmark/data/seed_users_wave_0.sql
-mysql -h127.0.0.1 -uroot -proot < benchmark/data/seed_users_wave_1.sql
+mysql -h127.0.0.1 -P13306 -uroot -proot < benchmark/data/seed_users_wave_0.sql
+mysql -h127.0.0.1 -P13306 -uroot -proot < benchmark/data/seed_users_wave_1.sql
 cat benchmark/data/seed_redis_tokens.resp | redis-cli -h 127.0.0.1 --pipe
 
-# 3. 依次运行 4 个 k6 核心场景
+# 4. 依次运行 4 个 k6 核心场景
 k6 run -e MODE=nocache benchmark/k6/01_hot_shop_query.js
 k6 run -e MODE=cached  benchmark/k6/01_hot_shop_query.js
+# 压测 OpenResty L0 共享字典网关层：
+k6 run -e MODE=cached -e BASE_URL=http://127.0.0.1:8080 benchmark/k6/01_hot_shop_query.js
 k6 run -e VOUCHER_ID=2001 benchmark/k6/02_seckill_high_concurrency.js
 k6 run benchmark/k6/03_cache_penetration_bloom.js
 k6 run benchmark/k6/04_rate_limit_protection.js
 
-# 4. 压测结束后自动核对数据一致性
-python benchmark/scripts/verify_consistency.py --voucher-id 2001 --init-stock 100 \
-  --redis-stock 0 --db-stock 0 --db-active-orders 100 --distinct-users 100 --trigger-reconcile
+# 5. 压测结束后实库自动核对 Redis + wave_0/wave_1 一致性（并携带 ADMIN Token 触发对账）
+python benchmark/scripts/verify_consistency.py --live --voucher-id 2001 \
+  --mysql-port 13306 --trigger-reconcile --token <ADMIN_SESSION_TOKEN>
 ```
 
 ---
@@ -59,7 +64,7 @@ python benchmark/scripts/verify_consistency.py --voucher-id 2001 --init-stock 10
 | 场景 | 核心指标 | 验收目标 | 实测结果 |
 | :--- | :--- | :--- | :--- |
 | 缓存穿透（随机非法 ShopID） | `spotwave_cache_access_total{layer="bloom_reject"}` | 拦截率 ≥ 99%，DB 回源接近 0 | _待实测回填_ |
-| 突发限流与渐进惩罚 | `spotwave_seckill_request_total{result="rate_limited"}` | 超过阈值稳定拦截并触发黑名单保护 | _待实测回填_ |
+| 突发限流与渐进惩罚 | `spotwave_rate_limit_decision_total{scene="test_probe",dimension="IP",allowed="false"}` | 超过阈值稳定拦截并触发黑名单保护 | _待实测回填_ |
 
 ---
 

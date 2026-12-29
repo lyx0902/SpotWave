@@ -22,6 +22,7 @@ export const options = {
   },
   thresholds: {
     http_req_failed: ['rate<0.01'],
+    checks: ['rate==1.0'],
     http_req_duration: MODE === 'cached' ? ['p(95)<25', 'p(99)<60'] : ['p(95)<250'],
   },
 };

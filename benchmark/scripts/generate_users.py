@@ -36,13 +36,22 @@ def resp_set_ex(key: str, ttl_sec: int, value: str) -> str:
 
 
 def generate(count: int, start_id: int, out_dir: Path, ttl_seconds: int) -> None:
+    if count <= 0:
+        raise ValueError(f"count must be > 0, got {count}")
+    if start_id < 0 or start_id + count > 100_000_000:
+        raise ValueError(
+            f"start_id({start_id}) + count({count}) must stay within [0, 100000000] to avoid 11-digit phone collisions"
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = out_dir / "users_tokens.csv"
     sql0_path = out_dir / "seed_users_wave_0.sql"
     sql1_path = out_dir / "seed_users_wave_1.sql"
     redis_path = out_dir / "seed_redis_tokens.resp"
 
-    sql_lines = {0: ["USE `wave_0`;\nSET autocommit=0;\n"], 1: ["USE `wave_1`;\nSET autocommit=0;\n"]}
+    sql_lines = {
+        0: ["SET NAMES utf8mb4;\nUSE `wave_0`;\nSET autocommit=0;\n"],
+        1: ["SET NAMES utf8mb4;\nUSE `wave_1`;\nSET autocommit=0;\n"],
+    }
     pwd_md5 = hashlib.md5(b"123456").hexdigest()
 
     with csv_path.open("w", newline="", encoding="utf-8") as csv_file, \
@@ -76,7 +85,7 @@ def generate(count: int, start_id: int, out_dir: Path, ttl_seconds: int) -> None
             )
 
             session_json = json.dumps(
-                {"id": uid, "nickName": nick, "icon": icon, "level": level},
+                {"id": uid, "nickName": nick, "icon": icon, "level": level, "role": "USER"},
                 ensure_ascii=False,
                 separators=(",", ":")
             )
@@ -99,7 +108,7 @@ def main() -> None:
     parser.add_argument("--count", type=int, default=5000, help="Number of users to generate (default: 5000)")
     parser.add_argument("--start-id", type=int, default=100000, help="Starting user ID")
     parser.add_argument("--ttl", type=int, default=7200, help="Redis session token TTL in seconds")
-    parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "data")
+    parser.add_argument("--out", "--out-dir", dest="out", type=Path, default=Path(__file__).resolve().parents[1] / "data")
     args = parser.parse_args()
     generate(args.count, args.start_id, args.out, args.ttl)
 

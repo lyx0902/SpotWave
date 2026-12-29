@@ -16,6 +16,10 @@ export const options = {
       duration: '15s',
     },
   },
+  thresholds: {
+    checks: ['rate==1.0'],
+    ratelimit_blocked_total: ['count>0'],
+  },
 };
 
 export default function () {
