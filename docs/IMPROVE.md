@@ -1,8 +1,109 @@
 # SpotWave 改进与验收记录
 
-2026-12-29 · Skydive 复核 · 本地服务已更新，未对外发布
+2026-12-29 · 真实 DeepSeek 个人订单/订阅查询与多账号隔离已通过浏览器、OpenResty 和 Redis 联调，未对外发布
 
-## 最新验收 · 订单页自动刷新及首查超时恢复
+## 最新验收 · 个人订单、到券提醒订阅、多轮追问与会话隔离/越权核查
+
+北京时间 2026-12-29 10:53–12:02。使用本地演示账号 1000（原两笔券 2001 订单，状态 4 与 2，无订阅）、演示账号 1001（0 订单、0 订阅）及未登录访客，经 [构建预览](http://127.0.0.1:15173/)（`index-Cdbw4WuK.js`）→ OpenResty 8080 → Spring Boot 8081 → 真实 DeepSeek 接口完成对照验证。仅对账号 1000 在商户 3 页面临时订阅售罄券 2003，验证结束后由页面取消并核实 Redis 与 MySQL 恢复原状。密钥仅沿用现有 IDEA 运行配置，未写入文档、日志或脚本。
+
+### 发现与修复
+
+- **个人工具最小化脱敏与归属过滤**：原实现将完整 `VoucherOrderVo` 与 `VoucherSubscribeStatusVo` 直接传给外部模型。现已在 [SpotWaveAiDataProviderImpl](../wave-core-service/src/main/java/com/spotwave/core/ai/SpotWaveAiDataProviderImpl.java) 中按登录 `userId` 再次过滤，并仅向外部模型传递去标识化字段 `{voucherId, statusDesc}`（订阅额外限定 `subscribed=true` 且做空值兜底），不外发雪花订单号、用户 ID 与支付明细。
+- **退出后草稿残留、跨标签页残留与在途流中断**：实测复现退出登录后当前页仍留存未发送草稿，另一标签页 `/InfoHtml` 仍显示原账号两笔订单。现通过三层修复彻底隔离：[main.js](../wave-web/src/main.js) 监听 `storage` / `pageshow` 在其他标签页退出或切号时立即隐藏 `#app` 并重载；[App.vue](../wave-web/src/App.vue) 按 `userStore.userId` 强制重挂载 `<router-view>` 与 `<AiAssistantWidget>`；[AiAssistantWidget.vue](../wave-web/src/components/AiAssistantWidget.vue) 同步 `watch([userId, token])` 关闭抽屉、清空草稿并 `abort()` 在途流，且在清空会话前等待服务端删除确认。
+- **访客同 IP 跨会话隔离与过期令牌拦截**：原实现按代理 IP 拼装访客记忆键，且过期令牌会静默降级为访客流。现 [AiAssistantController](../wave-core-service/src/main/java/com/spotwave/core/controller/AiAssistantController.java) 为访客分配独立 `HttpSession` UUID（`guestScope`），[SpotWaveAiAssistantService](../wave-ai/src/main/java/com/spotwave/ai/service/SpotWaveAiAssistantService.java) 严禁将代理 IP 作为会话身份；携带过期或已退出 `Authorization` 令牌请求 `/ai/chat/stream` 与 `/ai/chat` 直接拒绝（HTTP 401 / 业务码 401）；[UserController](../wave-core-service/src/main/java/com/spotwave/core/controller/UserController.java) 在 `/user/logout` 同步销毁既有 `HttpSession`。
+- **多轮个人追问陈旧幻觉保鲜（实测新捕获并修复）**：首轮实测中 `deepseek-flash` 在第 2 轮追问“哪张券订阅了到券提醒？能帮我直接取消吗？”时，正文声称“我重新查询了当前登录账号的状态”，但实际 `toolsInvoked=[]`，直接复用了上轮历史文本，在页面取消订阅或状态变更后会返回过期信息。现加强 [AiToolRegistry](../wave-ai/src/main/java/com/spotwave/ai/tool/AiToolRegistry.java) 工具说明与系统提示词，并在 [SpotWaveAiAssistantService](../wave-ai/src/main/java/com/spotwave/ai/service/SpotWaveAiAssistantService.java) 中增加服务端保鲜防线：当已登录用户在已有历史的会话中追问个人订单/订阅状态且模型跳过个人工具时，服务端自动重置未核验草稿、实时调用绑定当前 `userId` 的 `query_user_orders_and_subscriptions`，并基于实时结果完成终轮汇总。
+
+### 修复后浏览器 + OpenResty 实测
+
+| 场景 | 浏览器 / 网关实测证据 |
+| --- | --- |
+| 账号 1000 首轮查订单与临时订阅 2003（`sw-p1000-my86hfwj`） | `/shopDetail/3` 页面 `POST /voucher/subscribe` 返回 200（`subscribed=true`）。AI 首段 2.506 s / 完成 2.959 s，96 个 NDJSON 分片 / 31 次正文更新，`deepseek · deepseek-flash`，无降级，调用 `query_user_orders_and_subscriptions`。准确列出券 2001 两笔订单（已支付、超时自动关单）与券 2003 已订阅，未泄露雪花订单号或用户 ID。 |
+| 账号 1000 同会话追问取消能力 + 页面刷新 | 首段 1.753 s / 完成 2.102 s，51 分片 / 21 次更新，重新调用 `query_user_orders_and_subscriptions`，确认券 2003 已订阅并明确提示只读不可代取消。刷新后 `GET /ai/history/sw-p1000-my86hfwj` 恢复 4 条消息、2 个 `deepseek · deepseek-flash` 来源标识、0 条降级提示。 |
+| 退出清空草稿、跨标签页联动与在途流中断 | 标签 1 输入未发草稿、标签 2 打开 `/InfoHtml` 显示 2 笔订单；标签 1 退出后抽屉关闭、草稿长度 0、消息数 0，标签 2 自动重载后订单数归 0 且显示登录按钮。另测账号 1000 发送流式提问 250 ms 后中途退出，确认请求被浏览器中止（`requestfailed`），等待 2.5 s 后访客抽屉仍为 0 条消息。 |
+| 未登录访客与同 IP 同 `sessionId` 跨访客隔离 | 访客 1 查个人订单（首段 2.054 s / 完成 2.243 s）触发工具返回未登录并仅提示登录，未泄露 2001/2003；同会话追问仅保留访客 1 上下文并拒绝查询用户 1000。独立无 Cookie 访客 2 经 OpenResty 8080 以相同 `sessionId`（`sw-7ccc6daf-d89c-45e4-adde-3865a29b6ec9`）追问上一句，模型明确回答无历史记录；Redis 实存两个独立 `guest:<UUID>` 键。 |
+| 账号 1001 对照与跨用户/过期令牌越权核查 | 退出 1000 后登录账号 1001（`sw-p1001-my86hsy0`），AI 抽屉初始消息 0；提问个人记录并试探查询用户 1000 与券 2003（首段 1.814 s / 完成 2.254 s），调用个人工具仅返回 0 订单、0 订阅并拒绝越权。经 OpenResty 8080 直测：访客 `GET/DELETE /ai/history/sw-p1000-my86hfwj` 均返 HTTP 401；已退出旧令牌请求 `/ai/chat/stream` 返 HTTP 401、`/ai/chat` 返业务码 401；账号 1001 `GET /ai/history/sw-p1000-my86hfwj` 返回空数组、`DELETE` 不影响账号 1000 历史、`GET /ai/audit/recent` 返 HTTP 403。 |
+| 页面取消券 2003 订阅后同会话复测 | 账号 1000 在 `/shopDetail/3` 点击取消（`DELETE /voucher/subscribe/2003` 返 200，`subscribed=false`），在原会话 `sw-p1000-my86hfwj` 追问当前是否仍有生效订阅：首段 1.903 s / 完成 2.049 s，重新调用 `query_user_orders_and_subscriptions`，准确回答订阅列表为空、券 2001 仍为原两笔订单。 |
+
+### 数据原状、Redis、审计与回归结果
+
+- **Redis 与 MySQL 复核**：`spotwave:seckill:stock:2001` 与 MySQL 均为 `99`，券 `2003` 两端均为 `0`；`spotwave:ops:voucher:subscribe:users:2003` 基数为 `0`，`spotwave:ops:voucher:user_subs:1000` 与 `1001` 均为空集合；MySQL 全分片订单仍仅保留账号 1000 原两笔记录（`395535832888393728` 状态 4、`395545095002148864` 状态 2，对账均为 1），账号 1001 为 0 笔。
+- **Redis 会话记忆与审计**：`spotwave:ai:memory:1000:sw-p1000-my86hfwj` 留存 6 条消息（TTL 采样 7165 s）、`1001:sw-p1001-my86hsy0` 留存 2 条（TTL 采样 7161 s），所有助手记录均为 `deepseek-flash` 且无 `fallbackReason`；管理员查询 `GET /ai/audit/recent` 最近 8 条均为 `outcome=success source=deepseek/deepseek-flash fallback=none`，浏览器 `pageErrors=0`，OpenResty 日志对应请求均正常返回。
+- **自动化回归**：根项目离线 Maven 22 模块 **80 项测试全部通过**（含新增 [PersonalToolTest](../wave-core-service/src/test/java/com/spotwave/core/controller/PersonalToolTest.java) 及 [AiStreamTest](../wave-core-service/src/test/java/com/spotwave/core/controller/AiStreamTest.java) 的跨账号/访客隔离、过期令牌 401 与多轮追问保鲜回归共 9 项）；`wave-web` 执行 `node --test test/aiStream.test.mjs` 4 项通过、`npm run build` 成功（`index-Cdbw4WuK.js`，保留大分块提示）；8 个 Docker 容器全部 healthy，8080 与 8081 均 UP。
+
+## 前序验收 · 真实模型、多轮工具调用与降级核查
+
+北京时间 2026-12-29 10:43–10:47。修复前后各使用一个新会话，每个会话两次提问。Edge 登录演示账号，经 [构建预览](http://127.0.0.1:15173/) → OpenResty 8080 → Spring Boot 8081 → DeepSeek。四次提问均收到远程回答，未观察到本地降级。每次提问可产生多次供应商调用，未核对费用。未下单、支付或查询个人订单工具。
+
+### 发现与修复
+
+- 原实现只展示配置请求名 `deepseek-chat`。现从上游 SSE 分片或普通 JSON 获取最终回答的模型名，缺失时沿用配置名。本次复测实际上游返回 `deepseek-flash`，界面、历史和审计三处一致。
+- 原实现把所有命中的笔记商户都列为推荐，炙烤店回答中混入咖啡店和茶馆。远程回答现在只保留正文明确提及完整店名或匹配详情路径的候选卡片，笔记来源仍单独展示。提示词明确金额和评分单位，要求使用纯文本。
+- 审计原先把降级也计入 success。现在区分 success、local（未配密钥）、fallback（远程失败）、error（请求异常），记录来源和降级原因。核验时同时检查页面提示、最终事件、审计、工具调用和 Redis，不能只看 HTTP 200。此次未向真实供应商注入故障，异常分支由本地模拟和回归测试覆盖。
+
+### 修复后实测
+
+| 项目 | 商户推荐并查券 | 同会话追问“刚才那家店” |
+| --- | --- | --- |
+| 浏览器首段正文 / 点击到完成 | 3.479 s / 4.311 s | 1.502 s / 1.926 s |
+| NDJSON 正文分片 / 页面正文更新 | 89 / 35 | 36 / 11 |
+| 工具轮次 | 2，先 search_nearby_top_shops 再 query_available_seckill_vouchers | 1，按前文店铺重新查券 |
+| 来源与结果 | deepseek · deepseek-flash，1 张卡片 | deepseek · deepseek-flash，1 张卡片 |
+
+两次流式 POST 在网关均为 200，浏览器正常读到结束。首段按页面正文变化统计，不把响应头或工具重置事件算作正文。审计两条均为 `outcome=success source=deepseek/deepseek-flash fallback=none`。与 MySQL 核对，商户 1 为潮汐炙烤屋 · 滨江旗舰店，人均 168 元，评分 4.8。券 2001 为 200 元炙烤和牛限时秒杀券，售价 99 元，MySQL 与 Redis 剩余均为 99 张。原两笔订单状态仍为 4 和 2。
+
+Redis 中用户 1000 的独立测试会话 `sw-my83ucji-yxpi` 留存两问两答，TTL 采样 7183 秒。两条回答的店名、售价、余量和来源匹配，无 fallbackReason。刷新后历史恢复两个来源标识，无降级提示。游客读取同一会话返回 HTTP 200、业务码 401、无数据。
+
+根项目 Maven 离线测试 22 模块、76 项通过。已更新本机 wave-ai SNAPSHOT 并核对文件哈希，重启后端加载修复。8080 和 8081 均 UP，8 个容器健康。密钥仅沿用现有 IDEA 配置，未写入文档或测试脚本。
+
+## 前序验收 · 浏览器经 OpenResty 的 AI 流式对话
+
+北京时间 2026-12-29 10:39。使用本机模拟模型、真实登录和 Redis。最终构建 `index-Bk6VvDPB.js` 经 [预览页](http://127.0.0.1:15173/) → OpenResty 8080 → Spring Boot 8081。Edge 无头浏览器六次 POST 均收到 HTTP 200 和 NDJSON，浏览器网络完成事件与网关访问日志相符。下表的 401 和 429 是模拟模型返回给后端的状态。
+
+| 场景 | 浏览器与服务端证据 |
+| --- | --- |
+| 流式正文 | 从点击起约 311 ms 显示第一段，约 1.65 秒完成，标识为 `local-test · demo-stream`。 |
+| 分片工具参数 | 连续执行 3 轮查券工具，模拟服务依次收到 0、1、2、3 条工具结果，第 4 次请求完成总结。 |
+| 鉴权失败、限流 | 401 和 429 分别展示鉴权失败和限流提示，最终来源均为本地检索。 |
+| 模型断流 | 收到残稿后上游提前结束。本地答案覆盖草稿，Redis 中未出现残稿。 |
+| 多轮超时 | 测试总预算 4 秒，每轮延迟 1.6 秒。第 3 次模型请求期间触发超时，约 4.53 秒显示本地回答，未等到第 4 轮。 |
+| 历史与重启 | 测试账号 1000 的独立会话有 12 条消息，TTL 采样为 7182 秒，2 条模型回复、4 条本地回复。原因依次为 AUTH、RATE_LIMIT、UNAVAILABLE、TIMEOUT。刷新和正式 JVM 重启后，使用同一会话标识在 5173 与 15173 登录，均恢复 6 个来源标识和 4 条降级提示。 |
+
+### 修复与启动方式
+
+- 原 8081 进程加载了本机 Maven 仓库 09:44 的旧 wave-ai 包，5173 已提供新版组件。执行根项目离线 Maven package，22 模块、75 项测试通过。随后离线 install 更新本机 SNAPSHOT，wave-ai 缓存包与新包 SHA-256 一致。本次正式后端直接使用工作区模块的 target/classes。以后单独启动 core 前应先构建并安装依赖模块。
+- 在 wave-web 执行 `npm run build` 后，`npm run preview` 默认使用现有跨域白名单内的 127.0.0.1:15173，通过 8080 验证构建产物。临时 15174 曾被拒绝，未放宽权限。设置 `SPOTWAVE_ISOLATED_PREVIEW=1` 仍可转发到隔离后端 18081。[开发页](http://localhost:5173/) 直连后端代理，已强制重新优化依赖。开发模式不会自动加载 dist。
+- OpenResty 容器内 host.docker.internal 同时指向 IPv4 和不可达的 IPv6。新增 [启动脚本](../docker/openresty/start.sh)，从容器 hosts 优先选择 IPv4，生成配置并执行语法检查。仅重建网关，复测期间未再出现 Network unreachable。
+- 前端读完 HTTP 流再返回最终结果，正常完成释放读取锁，仅异常时取消读取。新增终态后异常数据检测。Node 4 项测试及生产构建通过，仍有大分块提示。旧版无头 Chromium 能渲染并恢复会话，但即使读完响应仍报告 ERR_ABORTED，原因未确定。最终构建使用 Edge 复查，6 次请求均正常结束。
+- 10:40 停止模拟模型，使用 IDEA 的 SpotWaveApplication 环境设置向正式 JVM 注入密钥，恢复默认超时。未发起真实供应商请求，密钥有效性、真实模型工具兼容性与计费均未验证。主环境 8 个容器健康，8080 和 8081 均 UP。原两笔订单仍为状态 4 和 2，对账均为 1，券 2001 的 MySQL 和 Redis 库存均为 99。测试新增会话按 TTL 过期，未清空数据。
+
+## 前序验收 · AI 助手来源、流式回答和超时降级
+
+本轮没有配置真实密钥或调用外部模型。保留原有业务工具、笔记检索、用户身份、限流、审计和会话记忆。使用新前端时需同步加载新版后端。
+
+### 用户看到的变化
+
+| 回答来源 | 最终气泡与历史记录 |
+| --- | --- |
+| 远程模型返回有效正文 | 展示配置的供应商和模型名。流式正文到达时逐段显示，最终以完整回复和商户卡片为准。 |
+| 未设置密钥 | 显示“本地检索 · SpotWave”和未配置提示。直接执行本地规则及工具查询，不请求远程模型。 |
+| 远程鉴权失败、限流、超时、空回复、无效响应或连接故障 | 显示本地来源和降级原因。完整本地答案覆盖未完成的远程文字，只保存最终问答。 |
+
+新会话消息保存 `provider`、`model`、`fallbackReason`。旧历史缺少来源时不猜测。切换用户时取消在途读取并清空草稿。若浏览器与应用之间断流，界面提示重试，不把残稿作为完整答案。
+
+### 接口和配置
+
+- 保留 `POST /ai/chat` 普通 JSON 接口。新增 `POST /ai/chat/stream`，前端经 `/api` 代理发送同样的请求体和登录令牌。上游使用 OpenAI 兼容的 Chat Completions SSE，下游为 UTF-8 NDJSON，按行解析。每个事件单独刷新输出，并设置 `X-Accel-Buffering: no`。本地模板和仅返回 JSON 的模型一次输出完整结果。
+- `delta` 追加正文，`reset` 清除工具轮次前言，`done.data` 返回完整回答，`error` 表示应用拒绝请求或处理失败。模型工具参数按索引合并分片，最多三轮工具请求，随后一次不带工具的总结。服务端使用登录上下文查询个人业务数据。
+- 后端环境变量 `SPOTWAVE_AI_TIMEOUT_SECONDS` 默认 20 秒，限制单次模型请求。新增 `SPOTWAVE_AI_TOTAL_TIMEOUT_SECONDS` 默认 50 秒，有效范围 1–55 秒。聊天中的远程向量请求和后续模型调用共享同一截止时间，收到响应头后继续限制正文读取。前端总等待上限 65 秒。该预算不会强制中断已执行中的本地数据库、Redis 或工具操作。
+- 日后在后端运行配置中设置 `SPOTWAVE_AI_API_KEY` 并重启。项目预设 `SPOTWAVE_AI_PROVIDER=deepseek`，可按需指定 `SPOTWAVE_AI_MODEL` 和 `SPOTWAVE_AI_BASE_URL`。地址填到 API 根路径，客户端追加 `/chat/completions`。未指定 `SPOTWAVE_AI_EMBEDDING_MODEL` 时向量计算仍在本地。密钥不放进前端或仓库。启用远程模型后，问题、历史、笔记片段和业务工具结果可能发送到所选供应商。
+
+### 模拟验证结果
+
+- Maven 离线测试 22 个模块，75 项通过。新增 [AiStreamTest](../wave-core-service/src/test/java/com/spotwave/core/controller/AiStreamTest.java) 的 6 项测试使用环回 HTTP 服务模拟上游，覆盖首段先于完成到达、工具参数分片、三轮工具及最终总结、普通接口和流式控制器、无密钥、401、429、503、断流及降级历史。总预算 2 秒的慢工具轮次用例约 2.01 秒结束，响应体停滞用例在 1 秒预算下约 1.08 秒结束。
+- 在 wave-web 执行 `node --test test/aiStream.test.mjs`，3 项通过，覆盖 UTF-8 分片、合并事件、草稿重置、长 ID、降级覆盖、错误及不完整响应。Vue 自定义渲染器模拟检查了草稿、远程来源、无密钥及超时提示。执行 `npm run build` 成功，保留大分块警告。
+- 本轮使用 MockMvc、模拟业务数据和内存会话，未做真实供应商、浏览器经 OpenResty 实时传输、Redis 持久化或并发压测。测试不依赖运行中的主服务。
+
+## 前序验收 · 订单页自动刷新及首查超时恢复
 
 2026-12-29 北京时间。主服务同时运行。浏览器使用隔离环境 `15173 → 18081`，独立 MySQL、Redis、Kafka，用户 1000、商户 1、券 2001。隔离关单时长 60 秒，主环境保留 15 分钟。两轮各点一次抢购，进入“我的秒杀订单”后保持页面可见，未刷新、切页、支付、取消或点击重新查询，确认终态后才查看商户。
 
