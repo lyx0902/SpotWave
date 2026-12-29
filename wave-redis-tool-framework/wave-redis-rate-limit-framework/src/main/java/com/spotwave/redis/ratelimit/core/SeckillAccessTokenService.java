@@ -37,6 +37,20 @@ public class SeckillAccessTokenService {
         redisCache.set(quotaKey, String.valueOf(Math.max(0, quota)), Math.max(60L, ttlSeconds), TimeUnit.SECONDS);
     }
 
+    public void restoreQuota(Long voucherId, int delta) {
+        if (voucherId == null || delta <= 0) {
+            return;
+        }
+        RedisKeyBuild quotaKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_ACCESS_QUOTA, voucherId);
+        if (Boolean.TRUE.equals(redisCache.hasKey(quotaKey))) {
+            redisCache.increment(quotaKey, delta);
+        }
+    }
+
+    public long getAccessTokenTtlSeconds() {
+        return Math.max(30L, properties.getAccessTokenTtlSeconds());
+    }
+
     @SuppressWarnings("unchecked")
     public String issueToken(Long voucherId, Long userId) {
         RedisKeyBuild tokenKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_ACCESS_TOKEN, voucherId, userId);

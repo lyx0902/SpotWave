@@ -93,14 +93,57 @@ public class WaveRateLimitAspect {
         return null;
     }
 
-    private String resolveClientIp(HttpServletRequest request) {
+    public static String resolveClientIp(HttpServletRequest request) {
         if (request == null) {
             return "127.0.0.1";
         }
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
+        String remoteAddr = request.getRemoteAddr();
+        if (remoteAddr == null || remoteAddr.isBlank()) {
+            return "127.0.0.1";
         }
-        return request.getRemoteAddr() == null ? "127.0.0.1" : request.getRemoteAddr();
+        // Only trust forwarding headers when the direct TCP peer is a trusted loopback/private reverse proxy.
+        if (isTrustedProxy(remoteAddr)) {
+            String realIp = request.getHeader("X-Real-IP");
+            if (realIp != null && !realIp.isBlank() && isPlausibleIp(realIp.trim())) {
+                return realIp.trim();
+            }
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (forwarded != null && !forwarded.isBlank()) {
+                // Walk from right to left to find the first untrusted client hop (blocks client-spoofed leftmost IP).
+                String[] hops = forwarded.split(",");
+                for (int i = hops.length - 1; i >= 0; i--) {
+                    String candidate = hops[i].trim();
+                    if (!candidate.isEmpty() && isPlausibleIp(candidate) && !isTrustedProxy(candidate)) {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        return remoteAddr;
+    }
+
+    private static boolean isTrustedProxy(String ip) {
+        if ("127.0.0.1".equals(ip) || "::1".equals(ip) || "0:0:0:0:0:0:0:1".equals(ip)) {
+            return true;
+        }
+        if (ip.startsWith("10.") || ip.startsWith("192.168.")) {
+            return true;
+        }
+        if (ip.startsWith("172.")) {
+            String[] parts = ip.split("\\.");
+            if (parts.length == 4) {
+                try {
+                    int second = Integer.parseInt(parts[1]);
+                    return second >= 16 && second <= 31;
+                } catch (NumberFormatException ignored) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPlausibleIp(String candidate) {
+        return candidate.length() <= 45 && candidate.matches("^[0-9a-fA-F.:]+$");
     }
 }

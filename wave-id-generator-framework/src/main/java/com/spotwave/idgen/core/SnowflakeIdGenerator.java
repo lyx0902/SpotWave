@@ -50,6 +50,12 @@ public class SnowflakeIdGenerator {
 
     public synchronized long nextId() {
         long timestamp = currentTimeMillis();
+        if (timestamp < epoch) {
+            throw new SpotWaveFrameException(
+                    BaseCode.ID_GENERATOR_ERROR,
+                    "System clock (" + timestamp + ") is earlier than Snowflake epoch (" + epoch + "), refusing to generate ID"
+            );
+        }
         if (timestamp < lastTimestamp) {
             long offset = lastTimestamp - timestamp;
             if (offset <= maxBackwardMs) {

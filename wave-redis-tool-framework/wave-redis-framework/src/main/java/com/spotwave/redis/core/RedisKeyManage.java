@@ -14,7 +14,9 @@ public enum RedisKeyManage {
 
     // Auth & User
     LOGIN_CODE("login:code:%s", "短信登录验证码", 5L, TimeUnit.MINUTES),
+    LOGIN_CODE_COOLDOWN("login:code:cooldown:%s", "短信验证码发送冷却键(phone)", 60L, TimeUnit.SECONDS),
     LOGIN_USER_TOKEN("login:token:%s", "登录会话Token", 30L, TimeUnit.MINUTES),
+    PAY_CALLBACK_NONCE("pay:callback:nonce:%s", "支付回调防重放Nonce(nonce)", 10L, TimeUnit.MINUTES),
     USER_SIGN("sign:%s:%s", "用户月度签到BitMap(userId,yyyyMM)", 90L, TimeUnit.DAYS),
     UV_DAILY("uv:daily:%s", "每日UV统计HyperLogLog(yyyyMMdd)", 30L, TimeUnit.DAYS),
 
@@ -47,7 +49,8 @@ public enum RedisKeyManage {
     // Rate Limit & Infrastructure
     RATE_LIMIT_SLIDING("ratelimit:sliding:%s:%s", "滑动窗口限流键(dimension,subject)", 5L, TimeUnit.MINUTES),
     RATE_LIMIT_BUCKET("ratelimit:bucket:%s:%s", "令牌桶限流键(dimension,subject)", 5L, TimeUnit.MINUTES),
-    RATE_LIMIT_BLACKLIST("ratelimit:blacklist:%s", "限流黑名单集合(dimension)", 7L, TimeUnit.DAYS),
+    RATE_LIMIT_BLACKLIST("ratelimit:blacklist:%s", "限流永久黑名单集合(dimension)", 7L, TimeUnit.DAYS),
+    RATE_LIMIT_TEMP_BLACKLIST("ratelimit:blacklist:temp:%s:%s", "限流临时黑名单独立键(dimension,subject)", 5L, TimeUnit.MINUTES),
     RATE_LIMIT_WHITELIST("ratelimit:whitelist:%s", "限流白名单集合(dimension)", 7L, TimeUnit.DAYS),
     RATE_LIMIT_VIOLATION("ratelimit:violation:%s:%s", "限流违规计数(dimension,subject)", 10L, TimeUnit.MINUTES),
     MQ_CONSUME_DEDUP("mq:dedup:%s:%s", "Kafka消费幂等去重键(group,messageId)", 24L, TimeUnit.HOURS),

@@ -33,6 +33,7 @@ public class DelayQueueContext implements ApplicationRunner, DisposableBean {
 
     private final Map<String, DelayPartitionQueue> queueMap = new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean destroyed = new AtomicBoolean(false);
     private ExecutorService consumerPool;
 
     public DelayQueueContext(RedissonClient redissonClient,
@@ -50,6 +51,9 @@ public class DelayQueueContext implements ApplicationRunner, DisposableBean {
     }
 
     public void sendMessage(String topic, String routingKey, String content, long delayTime, TimeUnit timeUnit) {
+        if (destroyed.get()) {
+            throw new SpotWaveFrameException(BaseCode.DELAY_QUEUE_ERROR, "DelayQueueContext has already been destroyed");
+        }
         try {
             int regionIndex = routingKey == null
                     ? regionSelector.nextRegionIndex()
@@ -101,9 +105,11 @@ public class DelayQueueContext implements ApplicationRunner, DisposableBean {
     }
 
     private void consumeLoop(DelayPartitionQueue queue, ConsumerTask task) {
+        long backoffMs = 200L;
         while (running.get() && !Thread.currentThread().isInterrupted()) {
             try {
                 String content = queue.poll(properties.getPollTimeoutMillis(), TimeUnit.MILLISECONDS);
+                backoffMs = 200L;
                 if (content != null) {
                     task.execute(content);
                 }
@@ -112,6 +118,16 @@ public class DelayQueueContext implements ApplicationRunner, DisposableBean {
                 break;
             } catch (Exception ex) {
                 log.error("Error consuming delayed message from [{}]: {}", queue.getQueueName(), ex.getMessage(), ex);
+                if (!running.get()) {
+                    break;
+                }
+                try {
+                    Thread.sleep(backoffMs);
+                    backoffMs = Math.min(backoffMs * 2L, 5000L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
             }
         }
     }
@@ -119,8 +135,17 @@ public class DelayQueueContext implements ApplicationRunner, DisposableBean {
     @Override
     public void destroy() {
         running.set(false);
+        destroyed.set(true);
         if (consumerPool != null) {
-            consumerPool.shutdownNow();
+            consumerPool.shutdown();
+            try {
+                if (!consumerPool.awaitTermination(5, TimeUnit.SECONDS)) {
+                    consumerPool.shutdownNow();
+                }
+            } catch (InterruptedException ex) {
+                consumerPool.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
         }
         queueMap.values().forEach(queue -> {
             try {

@@ -11,11 +11,15 @@ import lombok.RequiredArgsConstructor;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 
 /**
  * AOP aspect executing {@link ServiceLock}-annotated methods inside a distributed Redisson lock.
+ * Ordered with highest precedence so distributed locks always wrap Spring {@code @Transactional} boundaries.
  */
 @Aspect
+@Order(Ordered.HIGHEST_PRECEDENCE)
 @RequiredArgsConstructor
 public class ServiceLockAspect {
 

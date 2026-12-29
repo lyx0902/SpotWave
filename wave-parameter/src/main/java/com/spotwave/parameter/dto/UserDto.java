@@ -24,4 +24,5 @@ public class UserDto implements Serializable {
     private String nickName;
     private String icon;
     private Integer level;
+    private String role;
 }

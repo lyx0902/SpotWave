@@ -122,4 +122,53 @@ class RateLimitFrameworkTest {
         assertEquals("tok_abc123", token);
         assertTrue(tokenService.verifyAndConsume(1001L, 42L, token));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void activityDimensionMustNeverBeBlacklistedAndMustIgnoreVipBoost() {
+        RedisCache redisCache = mock(RedisCache.class);
+        when(redisCache.sIsMember(any(), any())).thenReturn(false);
+        when(redisCache.hasKey(any())).thenReturn(false);
+        when(redisCache.executeScript(any(RedisScript.class), anyList(), any(), any(), any(), any(), any()))
+                .thenReturn(List.of(0L, 0L, 500L));
+
+        RateLimitProperties props = new RateLimitProperties();
+        props.setPenaltyViolationThreshold(1);
+        props.setPenaltyBlockSeconds(300);
+        RateLimitAccessList accessList = new RateLimitAccessList(props, redisCache);
+
+        RateLimitService service = new RateLimitService(
+                redisCache, props, accessList, new DefaultVipQuotaResolver(),
+                new DynamicThresholdProvider.Default(props), List.of(),
+                new ProgressivePenaltyPolicy(props, accessList, redisCache)
+        );
+
+        RateLimitContext actCtx = RateLimitContext.builder()
+                .scene("seckill_order")
+                .dimension(RateLimitDimension.ACTIVITY)
+                .subjectKey("2001")
+                .algorithm(RateLimitAlgorithm.TOKEN_BUCKET)
+                .limit(500)
+                .burstCapacity(500)
+                .windowSeconds(10)
+                .memberLevel(8)
+                .build();
+
+        RateLimitDecision first = service.evaluate(actCtx);
+        assertFalse(first.isAllowed());
+        assertFalse(first.isVipBoosted());
+        assertEquals(500, first.getEffectiveLimit());
+        // Must NOT blacklist global ACTIVITY resource even after exceeding penalty threshold
+        assertFalse(accessList.isBlacklisted(RateLimitDimension.ACTIVITY, "2001"));
+    }
+
+    @Test
+    void temporaryBlacklistShouldExpireLocally() throws Exception {
+        RateLimitProperties props = new RateLimitProperties();
+        RateLimitAccessList accessList = new RateLimitAccessList(props, null);
+        accessList.addTemporaryBlacklist(RateLimitDimension.IP, "127.0.0.1", 1L);
+        assertTrue(accessList.isBlacklisted(RateLimitDimension.IP, "127.0.0.1"));
+        Thread.sleep(1100L);
+        assertFalse(accessList.isBlacklisted(RateLimitDimension.IP, "127.0.0.1"));
+    }
 }

@@ -5,6 +5,7 @@ import com.spotwave.redis.core.RedisKeyBuild;
 import com.spotwave.redis.core.RedisKeyManage;
 import com.spotwave.redis.ratelimit.config.RateLimitProperties;
 import com.spotwave.redis.ratelimit.core.RateLimitAccessList;
+import com.spotwave.redis.ratelimit.enums.RateLimitDimension;
 import com.spotwave.redis.ratelimit.model.RateLimitContext;
 import com.spotwave.redis.ratelimit.model.RateLimitDecision;
 import lombok.extern.slf4j.Slf4j;
@@ -35,16 +36,24 @@ public class ProgressivePenaltyPolicy implements RateLimitPenaltyPolicy {
 
     @Override
     public void onViolation(RateLimitContext context, RateLimitDecision decision) {
-        if (decision.isBlacklisted()) {
+        if (context == null || decision == null || decision.isBlacklisted()) {
             return;
         }
+        // Only penalize actor dimensions (USER / IP); never blacklist global ACTIVITY / API / SHOP resources.
+        RateLimitDimension dimension = context.getDimension();
+        if (dimension != RateLimitDimension.USER && dimension != RateLimitDimension.IP) {
+            return;
+        }
+        String subject = (context.getSubjectKey() == null || context.getSubjectKey().isBlank())
+                ? "anonymous"
+                : context.getSubjectKey();
         int threshold = Math.max(1, properties.getPenaltyViolationThreshold());
         long count;
         if (redisCache != null) {
             RedisKeyBuild key = RedisKeyBuild.createRedisKey(
                     RedisKeyManage.RATE_LIMIT_VIOLATION,
-                    context.getDimension().name(),
-                    context.getSubjectKey()
+                    dimension.name(),
+                    subject
             );
             Long incremented = redisCache.increment(key, 1L);
             count = incremented == null ? 1L : incremented;
@@ -52,14 +61,14 @@ public class ProgressivePenaltyPolicy implements RateLimitPenaltyPolicy {
                 redisCache.expire(key, 10L, TimeUnit.MINUTES);
             }
         } else {
-            String key = context.getDimension().name() + ":" + context.getSubjectKey();
+            String key = dimension.name() + ":" + subject;
             count = localViolationCounters.computeIfAbsent(key, k -> new AtomicInteger(0)).incrementAndGet();
         }
 
         if (count >= threshold) {
             log.warn("Rate limit progressive penalty triggered for [dimension={}, subject={}, violations={}]",
-                    context.getDimension(), context.getSubjectKey(), count);
-            accessList.addTemporaryBlacklist(context.getDimension(), context.getSubjectKey(), properties.getPenaltyBlockSeconds());
+                    dimension, subject, count);
+            accessList.addTemporaryBlacklist(dimension, subject, properties.getPenaltyBlockSeconds());
         }
     }
 }

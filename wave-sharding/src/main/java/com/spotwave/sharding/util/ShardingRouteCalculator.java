@@ -42,8 +42,7 @@ public final class ShardingRouteCalculator {
         if (shardingKey == null) {
             return 0;
         }
-        int hash = Math.abs(String.valueOf(shardingKey).hashCode());
-        return hash % DB_SHARD_COUNT;
+        return (int) (Math.abs((long) shardingKey.hashCode()) % DB_SHARD_COUNT);
     }
 
     public static String dbName(int dbIndex) {

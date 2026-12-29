@@ -5,6 +5,7 @@ import com.spotwave.redis.core.RedisKeyBuild;
 import com.spotwave.redis.core.RedisKeyManage;
 import com.spotwave.redis.ratelimit.config.RateLimitProperties;
 import com.spotwave.redis.ratelimit.enums.RateLimitAlgorithm;
+import com.spotwave.redis.ratelimit.enums.RateLimitDimension;
 import com.spotwave.redis.ratelimit.extension.DynamicThresholdProvider;
 import com.spotwave.redis.ratelimit.extension.RateLimitEventListener;
 import com.spotwave.redis.ratelimit.extension.RateLimitPenaltyPolicy;
@@ -71,7 +72,12 @@ public class RateLimitService {
                     .build();
         }
 
-        String subject = context.getSubjectKey() == null ? "anonymous" : context.getSubjectKey();
+        String subject = (context.getSubjectKey() == null || context.getSubjectKey().isBlank())
+                ? "anonymous"
+                : context.getSubjectKey();
+        if (context.getSubjectKey() == null || context.getSubjectKey().isBlank()) {
+            context.setSubjectKey(subject);
+        }
         if (accessList.isWhitelisted(context.getDimension(), subject)) {
             RateLimitDecision decision = RateLimitDecision.builder()
                     .allowed(true)
@@ -100,7 +106,11 @@ public class RateLimitService {
         String scene = context.getScene() == null ? "default" : context.getScene();
         int baseLimit = context.getLimit() > 0 ? context.getLimit() : properties.getDefaultSlidingLimit();
         int dynamicLimit = thresholdProvider.resolveLimit(scene, context.getDimension(), baseLimit);
-        int effectiveLimit = vipQuotaResolver.resolveEffectiveLimit(context, dynamicLimit);
+        boolean actorDimension = context.getDimension() == RateLimitDimension.USER
+                || context.getDimension() == RateLimitDimension.IP;
+        int effectiveLimit = actorDimension
+                ? vipQuotaResolver.resolveEffectiveLimit(context, dynamicLimit)
+                : dynamicLimit;
         boolean vipBoosted = effectiveLimit > dynamicLimit;
 
         RateLimitAlgorithm algorithm = context.getAlgorithm() == null

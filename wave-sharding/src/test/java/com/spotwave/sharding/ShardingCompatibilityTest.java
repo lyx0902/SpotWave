@@ -55,5 +55,9 @@ class ShardingCompatibilityTest {
         // user_id=11 -> 11%2=1 (wave_1), voucher_id=20 -> 20%2=0 (tb_voucher_order_0)
         assertEquals("wave_1", ShardingRouteCalculator.resolveOrderDbShard(11L));
         assertEquals("tb_voucher_order_0", ShardingRouteCalculator.resolveOrderTableShard(20L));
+
+        // HASH_MOD on Long order_id=10L must match Long.hashCode(10)=10 -> wave_0 (not "10".hashCode()=1567 -> wave_1)
+        assertEquals("wave_0", ShardingRouteCalculator.resolveRouterDbShard(10L));
+        assertEquals("tb_voucher_order_router_0", ShardingRouteCalculator.resolveRouterTableShard(10L));
     }
 }

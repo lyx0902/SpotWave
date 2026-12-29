@@ -13,7 +13,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.kafka.support.SendResult;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -80,8 +82,9 @@ public abstract class AbstractConsumerHandler<T> {
         );
 
         if (redisCache != null) {
+            long leaseSec = Math.max(5L, properties.getProcessingLeaseSeconds());
             Boolean firstSeen = redisCache.setIfAbsent(
-                    dedupKey, "PROCESSING", properties.getDedupTtlSeconds(), TimeUnit.SECONDS
+                    dedupKey, "PROCESSING", leaseSec, TimeUnit.SECONDS
             );
             if (!Boolean.TRUE.equals(firstSeen)) {
                 log.info("Duplicate Kafka message skipped: group={}, topic={}, messageId={}",
@@ -114,12 +117,27 @@ public abstract class AbstractConsumerHandler<T> {
             }
         }
 
+        try {
+            routeToDlq(record.topic(), message, lastFailure);
+            onDeadLetter(message, lastFailure);
+        } catch (Exception dlqEx) {
+            if (redisCache != null) {
+                try {
+                    redisCache.delete(dedupKey);
+                } catch (Exception ignored) {
+                    // Best-effort lease release so broker redelivery can retry
+                }
+            }
+            log.error("Failed to route/finalize DLQ for group={}, topic={}, messageId={}; withholding ACK for redelivery",
+                    consumerGroup(), record.topic(), messageId, dlqEx);
+            throw dlqEx instanceof RuntimeException runtime ? runtime
+                    : new IllegalStateException("DLQ finalization failed", dlqEx);
+        }
+
         if (redisCache != null) {
             redisCache.set(dedupKey, "DLQ", properties.getDedupTtlSeconds(), TimeUnit.SECONDS);
         }
         recordConsumeLatency(record.topic(), "dlq", System.nanoTime() - startNanos);
-        routeToDlq(record.topic(), message, lastFailure);
-        onDeadLetter(message, lastFailure);
         ackSafely(acknowledgment);
     }
 
@@ -142,7 +160,9 @@ public abstract class AbstractConsumerHandler<T> {
         message.putHeader("dlq.originTopic", originTopic);
         message.putHeader("dlq.consumerGroup", consumerGroup());
         message.putHeader("dlq.errorMessage", cause == null ? "unknown" : String.valueOf(cause.getMessage()));
-        kafkaTemplate.send(dlqTopic, message.getBusinessKey(), MessageJsonCodec.serialize(message));
+        CompletableFuture<SendResult<String, String>> future =
+                kafkaTemplate.send(dlqTopic, message.getBusinessKey(), MessageJsonCodec.serialize(message));
+        awaitDlqFuture(future, dlqTopic, message.getBusinessKey());
     }
 
     private void routeRawToDlq(String originTopic, String key, String rawPayload, Exception cause) {
@@ -154,7 +174,24 @@ public abstract class AbstractConsumerHandler<T> {
         MessageExtend<String> wrapper = MessageExtend.of(dlqTopic, key, rawPayload)
                 .putHeader("dlq.originTopic", originTopic)
                 .putHeader("dlq.errorMessage", cause.getMessage());
-        kafkaTemplate.send(dlqTopic, key, MessageJsonCodec.serialize(wrapper));
+        CompletableFuture<SendResult<String, String>> future =
+                kafkaTemplate.send(dlqTopic, key, MessageJsonCodec.serialize(wrapper));
+        awaitDlqFuture(future, dlqTopic, key);
+    }
+
+    private void awaitDlqFuture(CompletableFuture<SendResult<String, String>> future, String dlqTopic, String key) {
+        if (future == null) {
+            return;
+        }
+        long timeoutSec = Math.max(1L, properties.getDlqSendTimeoutSeconds());
+        try {
+            future.get(timeoutSec, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while sending DLQ record to " + dlqTopic + " key=" + key, ex);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to deliver DLQ record to " + dlqTopic + " key=" + key, ex);
+        }
     }
 
     private void recordConsumeLatency(String topic, String outcome, long elapsedNanos) {

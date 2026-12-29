@@ -54,6 +54,12 @@ public abstract class AbstractProducerHandler<T> {
                 SendResult<String, String> result = future.get(properties.getSendTimeoutSeconds(), TimeUnit.SECONDS);
                 afterSendSuccess(message, result);
                 return result;
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                lastError = ex;
+                log.warn("Kafka send interrupted for topic={}, messageId={}, key={}",
+                        message.getTopic(), message.getMessageId(), message.getBusinessKey());
+                break;
             } catch (Exception ex) {
                 lastError = ex;
                 message.setRetryCount(attempt);
