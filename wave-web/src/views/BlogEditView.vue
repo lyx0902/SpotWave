@@ -26,7 +26,7 @@
           <div v-if="images.length > 0" class="preview-grid">
             <div v-for="(img, idx) in images" :key="idx" class="preview-item">
               <img :src="img" alt="preview" />
-              <button class="remove-btn" @click="images.splice(idx, 1)">×</button>
+              <button type="button" class="remove-btn" @click.prevent="images.splice(idx, 1)">×</button>
             </div>
           </div>
         </el-form-item>

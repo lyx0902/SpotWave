@@ -4,8 +4,8 @@ import request from '@/utils/request'
 export const sendSmsCode = (phone) => request.post('/user/code', null, { params: { phone } })
 export const loginUser = (data) => request.post('/user/login', data)
 export const registerUser = (data) => request.post('/user/register', data)
-export const logoutUser = () => request.post('/user/logout')
-export const fetchMe = () => request.get('/user/me')
+export const logoutUser = () => request.post('/user/logout', null, { silentAuth: true, silentError: true })
+export const fetchMe = () => request.get('/user/me', { silentAuth: true, silentError: true })
 export const fetchMyProfile = () => request.get('/user/profile')
 export const fetchUserProfile = (id) => request.get(`/user/${id}`)
 export const updateUserProfile = (data) => request.put('/user/info', data)
@@ -25,7 +25,8 @@ export const fetchShopVouchers = (shopId) => request.get(`/voucher/list/${shopId
 export const fetchVoucherDetail = (voucherId) => request.get(`/voucher/detail/${voucherId}`)
 export const acquireSeckillToken = (voucherId) => request.post(`/voucher-order/token/${voucherId}`)
 export const submitSeckillOrder = (data) => request.post('/voucher-order/seckill', data)
-export const pollSeckillOrderResult = (orderId) => request.get(`/voucher-order/result/${orderId}`)
+export const pollSeckillOrderResult = (orderId) =>
+  request.get(`/voucher-order/result/${orderId}`, { silentError: true })
 export const fetchMyOrders = (status) => request.get('/voucher-order/my', { params: status ? { status } : {} })
 export const fetchOrderById = (orderId) => request.get(`/voucher-order/${orderId}`)
 export const fetchOrderRouter = (orderId) => request.get(`/voucher-order/router/${orderId}`)
@@ -67,6 +68,8 @@ export const uploadBlogImage = (file) => {
 // ---- Hybrid Search (U5) & AI Assistant (U6) ----
 export const hybridSearchShops = (data) => request.post('/search/shops', data)
 export const hybridSearchBlogs = (data) => request.post('/search/blogs', data)
-export const sendAiChat = (data) => request.post('/ai/chat', data)
-export const fetchAiHistory = (sessionId) => request.get(`/ai/history/${sessionId}`)
-export const clearAiHistory = (sessionId) => request.delete(`/ai/history/${sessionId}`)
+export const sendAiChat = (data) => request.post('/ai/chat', data, { timeout: 65000 })
+export const fetchAiHistory = (sessionId) =>
+  request.get(`/ai/history/${sessionId}`, { silentAuth: true, silentError: true })
+export const clearAiHistory = (sessionId) =>
+  request.delete(`/ai/history/${sessionId}`, { silentAuth: true, silentError: true })

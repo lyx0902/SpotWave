@@ -91,7 +91,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -110,7 +110,7 @@ const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 
-const blogId = String(route.params.id || route.query.id || '1')
+const blogId = computed(() => String(route.params.id || route.query.id || '1'))
 const loading = ref(true)
 const blog = ref(null)
 const shop = ref(null)
@@ -136,10 +136,13 @@ async function handleLike() {
     router.push('/login')
     return
   }
-  const likedNow = await toggleLikeBlog(blogId)
-  blog.value.isLike = likedNow
-  blog.value.liked = Math.max(0, (blog.value.liked || 0) + (likedNow ? 1 : -1))
-  topLikers.value = (await fetchBlogTopLikes(blogId, 5)) || []
+  const currentId = blogId.value
+  const likedNow = await toggleLikeBlog(currentId)
+  if (blog.value && blogId.value === currentId) {
+    blog.value.isLike = likedNow
+    blog.value.liked = Math.max(0, (blog.value.liked || 0) + (likedNow ? 1 : -1))
+    topLikers.value = (await fetchBlogTopLikes(currentId, 5)) || []
+  }
 }
 
 async function handleToggleFollow() {
@@ -166,7 +169,7 @@ async function handlePostComment() {
   }
   postingComment.value = true
   try {
-    const created = await postBlogComment({ blogId, content: commentText.value.trim() })
+    const created = await postBlogComment({ blogId: blogId.value, content: commentText.value.trim() })
     comments.value.unshift(created)
     commentText.value = ''
     ElMessage.success('评论发布成功')
@@ -175,26 +178,44 @@ async function handlePostComment() {
   }
 }
 
-onMounted(async () => {
+async function loadBlog(targetId) {
+  loading.value = true
+  blog.value = null
+  shop.value = null
+  topLikers.value = []
+  comments.value = []
+  followed.value = false
+  commentText.value = ''
   try {
     const [b, likes, cmts] = await Promise.all([
-      fetchBlogDetail(blogId),
-      fetchBlogTopLikes(blogId, 5),
-      fetchBlogComments(blogId)
+      fetchBlogDetail(targetId),
+      fetchBlogTopLikes(targetId, 5),
+      fetchBlogComments(targetId)
     ])
+    if (blogId.value !== targetId) return
     blog.value = b
     topLikers.value = likes || []
     comments.value = cmts || []
     if (b?.shopId) {
-      fetchShopDetail(b.shopId).then((s) => { shop.value = s }).catch(() => {})
+      fetchShopDetail(b.shopId).then((s) => {
+        if (blogId.value === targetId) shop.value = s
+      }).catch(() => {})
     }
     if (userStore.isLoggedIn && b?.userId && userStore.userId !== String(b.userId)) {
-      checkIsFollow(b.userId).then((r) => { followed.value = Boolean(r) }).catch(() => {})
+      checkIsFollow(b.userId).then((r) => {
+        if (blogId.value === targetId) followed.value = Boolean(r)
+      }).catch(() => {})
     }
   } finally {
-    loading.value = false
+    if (blogId.value === targetId) {
+      loading.value = false
+    }
   }
-})
+}
+
+watch(blogId, (newId) => {
+  loadBlog(newId)
+}, { immediate: true })
 </script>
 
 <style scoped>

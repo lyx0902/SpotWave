@@ -24,7 +24,7 @@
             </div>
           </div>
           <div class="sw-ai-header-actions">
-            <el-button link size="small" class="sw-ai-header-btn" @click="handleClear">清空</el-button>
+            <el-button link size="small" class="sw-ai-header-btn" :disabled="loading" @click="handleClear">清空</el-button>
             <el-button link size="small" class="sw-ai-header-btn" @click="open = false">收起</el-button>
           </div>
         </header>
@@ -55,6 +55,12 @@
             :class="['sw-ai-msg', item.role === 'user' ? 'is-user' : 'is-assistant']"
           >
             <div class="sw-ai-bubble">
+              <div v-if="item.provider" class="sw-ai-source">
+                {{ item.fallbackReason ? '本地检索 · SpotWave' : item.provider + ' · ' + item.model }}
+              </div>
+              <div v-if="item.fallbackReason" class="sw-ai-notice">
+                {{ sourceNotice(item.fallbackReason) }}
+              </div>
               <div class="sw-ai-text">{{ item.content }}</div>
 
               <!-- Tool Invocations & Provider Meta -->
@@ -90,7 +96,7 @@
           </div>
 
           <div v-if="loading" class="sw-ai-msg is-assistant">
-            <div class="sw-ai-bubble sw-ai-typing">正在检索探店笔记与实时数据...</div>
+            <div class="sw-ai-bubble sw-ai-text" :class="{ 'sw-ai-typing': !draft }">{{ draft || '正在检索探店笔记与实时数据…' }}</div>
           </div>
         </div>
 
@@ -110,21 +116,78 @@
 </template>
 
 <script setup>
-import { nextTick, ref } from 'vue'
+import { nextTick, ref, watch, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { clearAiHistory, fetchAiHistory, sendAiChat } from '@/api'
+import { clearAiHistory, fetchAiHistory } from '@/api'
+import { streamAiChat } from '@/api/aiStream'
+import { useUserStore } from '@/stores/user'
 
-const STORAGE_KEY = 'spotwave_ai_session_id'
+const STORAGE_PREFIX = 'spotwave_ai_session_id:'
+const DEFAULT_SHANGHAI_X = 121.4737
+const DEFAULT_SHANGHAI_Y = 31.2304
+
 const router = useRouter()
+const userStore = useUserStore()
+
+function sessionStorageKey(uid) {
+  return `${STORAGE_PREFIX}${uid || 'guest'}`
+}
+
+function loadOrCreateSessionId(uid) {
+  const key = sessionStorageKey(uid)
+  if (!uid) return 'sw-' + crypto.randomUUID()
+  const existing = localStorage.getItem(key)
+  if (existing && /^[A-Za-z0-9_-]{4,64}$/.test(existing)) {
+    return existing
+  }
+  const fresh = `sw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  localStorage.setItem(key, fresh)
+  return fresh
+}
 
 const open = ref(false)
 const loading = ref(false)
 const inputText = ref('')
 const messagesRef = ref(null)
-const sessionId = ref(localStorage.getItem(STORAGE_KEY) || `sw-${Date.now().toString(36)}`)
+const sessionId = ref(loadOrCreateSessionId(userStore.userId))
 const messages = ref([])
 let historyLoaded = false
+
+const draft = ref('')
+let activeChat
+onUnmounted(() => {
+  activeChat?.abort()
+  activeChat = null
+})
+
+function sourceNotice(reason) {
+  if (reason === 'NO_KEY') return '未配置 API Key，本次使用本地数据回答。'
+  const cause = {
+    AUTH: '模型鉴权失败',
+    RATE_LIMIT: '模型服务限流',
+    TIMEOUT: '模型请求超时',
+    EMPTY_RESPONSE: '模型未返回有效回答',
+    INVALID_RESPONSE: '模型响应格式异常'
+  }[reason] || '模型服务暂不可用'
+  return cause + '，已切换到本地检索。'
+}
+
+watch(
+  [() => userStore.userId, () => userStore.token],
+  ([newUid]) => {
+    open.value = false
+    inputText.value = ''
+    activeChat?.abort()
+    activeChat = null
+    loading.value = false
+    draft.value = ''
+    messages.value = []
+    historyLoaded = false
+    sessionId.value = loadOrCreateSessionId(newUid)
+  },
+  { flush: 'sync' }
+)
 
 const quickPrompts = [
   '推荐附近适合约会且人均 150 以内的安静餐厅',
@@ -136,12 +199,18 @@ async function openPanel() {
   open.value = true
   if (!historyLoaded) {
     historyLoaded = true
+    if (!userStore.isLoggedIn) {
+      return
+    }
     try {
-      const history = await fetchAiHistory(sessionId.value)
+      const id = sessionId.value
+      const token = userStore.token
+      const history = await fetchAiHistory(id)
+      if (token !== userStore.token || sessionId.value !== id || messages.value.length) return
       if (Array.isArray(history) && history.length > 0) {
         messages.value = history.map((m) => ({
           role: m.role,
-          content: m.content
+          content: m.content, provider: m.provider, model: m.model, fallbackReason: m.fallbackReason
         }))
         scrollToBottom()
       }
@@ -166,40 +235,62 @@ async function handleSend() {
   scrollToBottom()
 
   loading.value = true
+  const token = userStore.token
+  const controller = new AbortController()
+  activeChat = controller
+  const timeout = setTimeout(() => controller.abort(), 65000)
   try {
-    const res = await sendAiChat({
+    const result = await streamAiChat(import.meta.env.VITE_API_BASE || '/api', {
       sessionId: sessionId.value,
       message: question,
-      x: 120.15,
-      y: 30.25
+      x: DEFAULT_SHANGHAI_X,
+      y: DEFAULT_SHANGHAI_Y
+    }, token, controller.signal, text => {
+      if (activeChat !== controller) return
+      draft.value = text ? draft.value + text : ''
+      scrollToBottom()
     })
-    if (res?.sessionId) {
-      sessionId.value = res.sessionId
-      localStorage.setItem(STORAGE_KEY, res.sessionId)
+    if (activeChat !== controller) return
+    if (result.sessionId) {
+      sessionId.value = result.sessionId
+      if (userStore.userId) localStorage.setItem(sessionStorageKey(userStore.userId), result.sessionId)
+    }
+    messages.value.push({ ...result, role: 'assistant', content: result.reply })
+  } catch (err) {
+    if (activeChat !== controller) return
+    if (err.status === 401 && userStore.token === token) {
+      userStore.clearAuth()
+      ElMessage.warning('登录已过期，请重新登录')
+      return
     }
     messages.value.push({
       role: 'assistant',
-      content: res?.reply || '暂时未能生成推荐，请稍后重试。',
-      toolsInvoked: res?.toolsInvoked || [],
-      ragSources: res?.ragSources || [],
-      recommendedShops: res?.recommendedShops || []
-    })
-  } catch (err) {
-    messages.value.push({
-      role: 'assistant',
-      content: err?.message || 'AI 助手当前请求受限或服务不可用，请稍后重试。'
+      content: controller.signal.aborted ? '请求超时，请稍后重试。'
+        : err instanceof SyntaxError ? '回答传输异常，请重试。' : err.message
     })
   } finally {
-    loading.value = false
-    scrollToBottom()
+    clearTimeout(timeout)
+    if (activeChat === controller) {
+      activeChat = null
+      draft.value = ''
+      loading.value = false
+      scrollToBottom()
+    }
   }
 }
 
 async function handleClear() {
-  try {
-    await clearAiHistory(sessionId.value)
-  } catch {
-    // Still clear local UI view
+  const token = userStore.token
+  if (userStore.isLoggedIn) {
+    try {
+      await clearAiHistory(sessionId.value)
+    } catch {
+      ElMessage.warning('会话清理未确认，请稍后重试')
+      return
+    }
+    if (token !== userStore.token) return
+  } else {
+    sessionId.value = loadOrCreateSessionId(null)
   }
   messages.value = []
   ElMessage.success('已清空当前会话记忆')
@@ -220,6 +311,9 @@ function scrollToBottom() {
 </script>
 
 <style scoped>
+.sw-ai-source { font-size: 12px; font-weight: 600; color: #11675e; margin-bottom: 4px; }
+.sw-ai-notice { font-size: 12px; color: #875014; margin-bottom: 6px; }
+.sw-ai-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sw-ai-root {
   position: fixed;
   right: 24px;

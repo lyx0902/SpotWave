@@ -167,6 +167,7 @@ const topBuyers = ref([])
 const grabbingId = ref('')
 const subscribingId = ref('')
 let pollTimer = null
+let pollActive = false
 
 const pollDialog = reactive({
   visible: false,
@@ -225,6 +226,7 @@ async function handleSeckill(voucher) {
 
 function openPollingModal(orderId) {
   clearPollTimer()
+  pollActive = true
   pollDialog.visible = true
   pollDialog.title = '抢购处理中'
   pollDialog.orderId = orderId
@@ -236,9 +238,13 @@ function openPollingModal(orderId) {
   const maxAttempts = 20
 
   const pollOnce = async () => {
+    if (!pollActive || pollDialog.finished) {
+      return
+    }
     attempts += 1
     try {
       const res = await pollSeckillOrderResult(orderId)
+      if (!pollActive) return
       if (res?.confirmed || res?.state === 'CONFIRMED') {
         clearPollTimer()
         pollDialog.title = '抢购结果'
@@ -261,22 +267,25 @@ function openPollingModal(orderId) {
     } catch {
       // Keep polling within attempts budget on transient error
     }
+    if (!pollActive) return
     if (attempts >= maxAttempts) {
       clearPollTimer()
       pollDialog.title = '抢购排队超时'
       pollDialog.finished = true
       pollDialog.confirmed = false
       pollDialog.message = '订单仍在异步确认中，请稍后前往“个人中心 - 我的订单”核实最终状态'
+      return
     }
+    pollTimer = setTimeout(pollOnce, 700)
   }
 
   pollOnce()
-  pollTimer = setInterval(pollOnce, 700)
 }
 
 function clearPollTimer() {
+  pollActive = false
   if (pollTimer) {
-    clearInterval(pollTimer)
+    clearTimeout(pollTimer)
     pollTimer = null
   }
 }

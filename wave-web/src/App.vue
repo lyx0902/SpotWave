@@ -33,10 +33,10 @@
     </header>
 
     <main class="sw-main">
-      <router-view :key="['ShopList', 'ShopDetail'].includes($route.name) ? $route.fullPath : $route.name" />
+      <router-view :key="userStore.userId + ':' + (['ShopList', 'ShopDetail'].includes($route.name) ? $route.fullPath : $route.name)" />
     </main>
 
-    <AiAssistantWidget />
+    <AiAssistantWidget :key="userStore.userId || 'guest'" />
   </div>
 </template>
 

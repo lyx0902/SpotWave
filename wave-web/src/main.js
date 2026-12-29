@@ -22,6 +22,26 @@ app.use(pinia)
 app.use(router)
 app.use(ElementPlus)
 const session = useUserStore()
+// A different tab may sign out or switch accounts. Discard the previous
+// component tree and pending requests without writing stale Pinia state back.
+function checkIdentity() {
+  let stored
+  try {
+    stored = JSON.parse(localStorage.getItem('spotwave-user') || 'null')
+  } catch {
+    stored = null
+  }
+  if ((stored?.token || '') !== session.token) {
+    document.getElementById('app').hidden = true
+    window.location.reload()
+  }
+}
+window.addEventListener('storage', event => {
+  if (event.key === 'spotwave-user' || event.key === null) checkIdentity()
+})
+window.addEventListener('pageshow', event => {
+  if (event.persisted) checkIdentity()
+})
 const restoredToken = session.token
 if (restoredToken) {
   fetchMe().then(user => {

@@ -33,6 +33,49 @@
       </div>
     </section>
 
+    <section v-if="featuredVouchers.length > 0" class="seckill-showcase">
+      <div class="section-head">
+        <h2>限时秒杀精选</h2>
+        <div class="section-actions">
+          <el-button type="danger" plain round size="small" @click="router.push('/shopList')">
+            更多发券商户 →
+          </el-button>
+        </div>
+      </div>
+      <div class="seckill-grid">
+        <article
+          v-for="v in featuredVouchers"
+          :key="v.id"
+          class="seckill-card sw-card"
+          @click="router.push(`/shopDetail/${v.shopId}`)"
+        >
+          <div class="seckill-tags">
+            <el-tag type="danger" effect="dark" size="small">限时秒杀</el-tag>
+            <span v-if="v.minLevel > 0" class="sw-vip-badge">VIP{{ v.minLevel }}+</span>
+            <span class="seckill-stock" :class="{ soldout: (v.stock || 0) <= 0 }">
+              {{ (v.stock || 0) > 0 ? `余 ${v.stock} 张` : '已抢光 · 可订阅' }}
+            </span>
+          </div>
+          <h3 class="seckill-title">{{ v.title }}</h3>
+          <p class="seckill-sub">{{ v.subTitle || '高并发原子扣减 · 一人一单保障' }}</p>
+          <div class="seckill-bottom">
+            <div class="seckill-prices">
+              <span class="sw-price seckill-pay">¥{{ (Number(v.payValue || 0) / 100).toFixed(2) }}</span>
+              <span class="seckill-orig">¥{{ (Number(v.actualValue || 0) / 100).toFixed(2) }}</span>
+            </div>
+            <el-button
+              :type="(v.stock || 0) > 0 ? 'primary' : 'warning'"
+              :plain="(v.stock || 0) <= 0"
+              size="small"
+              round
+            >
+              {{ (v.stock || 0) > 0 ? '去抢购' : '到券提醒' }}
+            </el-button>
+          </div>
+        </article>
+      </div>
+    </section>
+
     <section class="section-head">
       <h2>热门探店笔记</h2>
       <div class="section-actions">
@@ -79,7 +122,7 @@
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { fetchShopTypes, fetchHotBlogs, toggleLikeBlog, recordDailyUv } from '@/api'
+import { fetchShopTypes, fetchHotBlogs, fetchShopVouchers, toggleLikeBlog, recordDailyUv } from '@/api'
 import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
@@ -87,6 +130,7 @@ const userStore = useUserStore()
 
 const keyword = ref('')
 const shopTypes = ref([])
+const featuredVouchers = ref([])
 const blogs = ref([])
 const page = ref(1)
 const loading = ref(true)
@@ -107,30 +151,56 @@ async function handleLike(blog) {
     router.push('/login')
     return
   }
-  const likedNow = await toggleLikeBlog(blog.id)
-  blog.isLike = likedNow
-  blog.liked = Math.max(0, (blog.liked || 0) + (likedNow ? 1 : -1))
+  try {
+    const likedNow = await toggleLikeBlog(blog.id)
+    blog.isLike = likedNow
+    blog.liked = Math.max(0, (blog.liked || 0) + (likedNow ? 1 : -1))
+  } catch {
+    // Error toast handled by request interceptor
+  }
 }
 
 async function loadMoreBlogs() {
   loadingMore.value = true
+  const nextPage = page.value + 1
   try {
-    page.value += 1
-    const next = await fetchHotBlogs(page.value)
+    const next = await fetchHotBlogs(nextPage)
     if (!next || next.length === 0) {
       ElMessage.info('没有更多热门探店笔记了')
     } else {
+      page.value = nextPage
       blogs.value.push(...next)
     }
+  } catch {
+    // Keep current page intact so retry re-requests the same page
   } finally {
     loadingMore.value = false
   }
 }
 
+async function loadFeaturedSeckillVouchers() {
+  const results = await Promise.allSettled([
+    fetchShopVouchers(1),
+    fetchShopVouchers(2),
+    fetchShopVouchers(3)
+  ])
+  const collected = []
+  for (const r of results) {
+    if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+      collected.push(...r.value.filter((v) => v.type === 1))
+    }
+  }
+  featuredVouchers.value = collected.slice(0, 6)
+}
+
 onMounted(async () => {
   try {
     recordDailyUv().catch(() => {})
-    const [types, hot] = await Promise.all([fetchShopTypes(), fetchHotBlogs(1)])
+    const [types, hot] = await Promise.all([
+      fetchShopTypes(),
+      fetchHotBlogs(1),
+      loadFeaturedSeckillVouchers()
+    ])
     shopTypes.value = types || []
     blogs.value = hot || []
   } finally {
@@ -279,5 +349,69 @@ onMounted(async () => {
 .load-more {
   margin-top: 24px;
   text-align: center;
+}
+.seckill-showcase {
+  margin-bottom: 28px;
+}
+.seckill-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+}
+.seckill-card {
+  padding: 16px;
+  border-left: 4px solid var(--sw-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: transform 0.18s ease, border-color 0.18s ease;
+}
+.seckill-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--sw-primary);
+}
+.seckill-tags {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.seckill-stock {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--sw-success);
+}
+.seckill-stock.soldout {
+  color: #ef4444;
+}
+.seckill-title {
+  margin: 0;
+  font-size: 16px;
+}
+.seckill-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--sw-muted);
+}
+.seckill-bottom {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.seckill-prices {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.seckill-pay {
+  font-size: 20px;
+}
+.seckill-orig {
+  font-size: 12px;
+  color: var(--sw-muted);
+  text-decoration: line-through;
 }
 </style>

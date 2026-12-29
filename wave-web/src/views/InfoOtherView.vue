@@ -74,7 +74,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -103,13 +103,18 @@ function firstImage(images) {
 }
 
 async function loadTarget(id) {
+  const targetId = String(id || '1000')
   loading.value = true
+  targetUser.value = null
+  blogs.value = []
+  commonFollows.value = []
+  followed.value = false
   try {
-    const targetId = String(id || '1000')
     const [prof, userBlogs] = await Promise.all([
       fetchUserProfile(targetId),
       fetchUserBlogs(targetId, 1)
     ])
+    if (String(route.params.id || route.query.id || '1000') !== targetId) return
     targetUser.value = prof
     blogs.value = userBlogs || []
     if (userStore.isLoggedIn && userStore.userId !== targetId) {
@@ -117,11 +122,14 @@ async function loadTarget(id) {
         checkIsFollow(targetId),
         fetchCommonFollows(targetId)
       ])
+      if (String(route.params.id || route.query.id || '1000') !== targetId) return
       followed.value = Boolean(isF)
       commonFollows.value = commons || []
     }
   } finally {
-    loading.value = false
+    if (String(route.params.id || route.query.id || '1000') === targetId) {
+      loading.value = false
+    }
   }
 }
 
@@ -138,10 +146,13 @@ async function handleToggleFollow() {
   ElMessage.success(next ? '已关注该用户' : '已取消关注')
 }
 
-onMounted(() => loadTarget(route.params.id || route.query.id))
-watch(() => route.params.id, (newId) => {
-  if (newId) loadTarget(newId)
-})
+watch(
+  () => route.params.id || route.query.id,
+  (newId) => {
+    loadTarget(newId)
+  },
+  { immediate: true }
+)
 </script>
 
 <style scoped>

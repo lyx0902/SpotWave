@@ -5,13 +5,14 @@
         <h2>{{ pageTitle }}</h2>
         <el-input
           v-model="keyword"
-          placeholder="搜索商户名称"
+          placeholder="搜索商圈、商户名称或菜品（ES 混合搜索）"
           clearable
-          style="max-width: 280px"
-          @keyup.enter="reload"
+          style="max-width: 300px"
+          @keyup.enter="handleSearch"
+          @clear="handleSearch"
         >
           <template #append>
-            <el-button @click="reload">搜索</el-button>
+            <el-button @click="handleSearch">搜索</el-button>
           </template>
         </el-input>
       </div>
@@ -50,8 +51,8 @@
         <div class="shop-info">
           <div class="shop-title-row">
             <h3>{{ shop.name }}</h3>
-            <span v-if="shop.distance != null" class="distance-pill">
-              距您 {{ Number(shop.distance).toFixed(2) }} km
+            <span v-if="shop.distanceKm != null || shop.distance != null" class="distance-pill">
+              距您 {{ Number(shop.distanceKm ?? shop.distance).toFixed(2) }} km
             </span>
           </div>
           <div class="shop-meta">
@@ -65,13 +66,19 @@
         </div>
       </article>
     </div>
+
+    <div v-if="!loading && (page > 1 || shops.length >= pageSize)" class="pager-bar">
+      <el-button size="small" round :disabled="page <= 1" @click="goPage(page - 1)">上一页</el-button>
+      <span class="pager-num">第 {{ page }} 页</span>
+      <el-button size="small" round :disabled="shops.length < pageSize" @click="goPage(page + 1)">下一页</el-button>
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { fetchShopTypes, fetchShopsByType, searchShopsByName } from '@/api'
+import { fetchShopTypes, fetchShopsByType, hybridSearchShops } from '@/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -79,21 +86,35 @@ const router = useRouter()
 const shopTypes = ref([])
 const shops = ref([])
 const loading = ref(true)
+const page = ref(1)
+const pageSize = 10
 const selectedTypeId = ref(route.query.typeId ? String(route.query.typeId) : '')
 const keyword = ref(route.query.name ? String(route.query.name) : '')
 const sortBy = ref(['score', 'comments', 'distance'].includes(route.query.sortBy) ? route.query.sortBy : 'sold')
 
 function changeCategory() {
+  page.value = 1
   const type = shopTypes.value.find(t => String(t.id) === selectedTypeId.value)
-  // The route key remounts the list, so a refresh or a return from details keeps this category.
   return router.replace({
     path: route.path,
     query: {
+      name: keyword.value.trim() || undefined,
       typeId: selectedTypeId.value || undefined,
       typeName: type?.name,
       sortBy: sortBy.value === 'sold' ? undefined : sortBy.value
     }
   })
+}
+
+function handleSearch() {
+  page.value = 1
+  reload()
+}
+
+function goPage(nextPage) {
+  if (nextPage < 1) return
+  page.value = nextPage
+  reload()
 }
 
 const pageTitle = computed(() => {
@@ -111,11 +132,18 @@ async function reload() {
   loading.value = true
   try {
     if (keyword.value.trim()) {
-      shops.value = (await searchShopsByName({ name: keyword.value.trim(), current: 1 })) || []
+      shops.value = (await hybridSearchShops({
+        keyword: keyword.value.trim(),
+        typeId: selectedTypeId.value ? Number(selectedTypeId.value) : null,
+        x: 121.4737,
+        y: 31.2304,
+        pageNum: page.value,
+        pageSize
+      })) || []
     } else {
       const params = {
         typeId: selectedTypeId.value || undefined,
-        current: 1,
+        current: page.value,
         sortBy: sortBy.value
       }
       if (sortBy.value === 'distance') {
@@ -220,5 +248,16 @@ onMounted(async () => {
   font-size: 13px;
   color: var(--sw-muted);
   margin-top: 4px;
+}
+.pager-bar {
+  margin-top: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+.pager-num {
+  font-size: 13px;
+  color: var(--sw-muted);
 }
 </style>

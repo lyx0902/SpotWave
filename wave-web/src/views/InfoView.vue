@@ -226,7 +226,11 @@ async function handleSimulatePay(order) {
 }
 
 async function handleRefundOrder(order) {
-  await ElMessageBox.confirm(`确定对已支付订单 ${order.id} 申请退款并释放库存吗？`, '申请退款确认', { type: 'warning' })
+  try {
+    await ElMessageBox.confirm(`确定对已支付订单 ${order.id} 申请退款并释放库存吗？`, '申请退款确认', { type: 'warning' })
+  } catch {
+    return
+  }
   cancellingId.value = order.id
   try {
     const updated = await refundVoucherOrder(order.id, '用户主动申请退款')
@@ -253,11 +257,15 @@ async function handleSignIn() {
 }
 
 async function handleCancelOrder(order) {
-  await ElMessageBox.confirm(
-    `确定取消订单 ${order.id} 吗？取消后将立即回补库存并自动通知排队订阅用户。`,
-    '取消订单确认',
-    { type: 'warning' }
-  )
+  try {
+    await ElMessageBox.confirm(
+      `确定取消订单 ${order.id} 吗？取消后将立即回补库存并自动通知排队订阅用户。`,
+      '取消订单确认',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
   cancellingId.value = order.id
   try {
     const updated = await cancelVoucherOrder({ orderId: order.id, reason: '用户主动取消订单' })

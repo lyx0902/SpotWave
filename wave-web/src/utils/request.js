@@ -47,18 +47,23 @@ request.interceptors.response.use(
       if (payload.code === 401) {
         expireSession(response.config)
       }
-      ElMessage.error(errMsg)
+      if (!response.config?.silentError && !(payload.code === 401 && response.config?.silentAuth)) {
+        ElMessage.error(errMsg)
+      }
       return Promise.reject(new Error(errMsg))
     }
     return payload
   },
   (error) => {
     const status = error?.response?.status
+    const cfg = error?.config || {}
     const msg = error?.response?.data?.message || error.message || '网络请求异常'
     if (status === 401) {
-      expireSession(error.config)
-      ElMessage.warning('请先登录 SpotWave 账号')
-    } else {
+      expireSession(cfg)
+      if (!cfg.silentAuth && !cfg.silentError) {
+        ElMessage.warning('请先登录 SpotWave 账号')
+      }
+    } else if (!cfg.silentError) {
       ElMessage.error(msg)
     }
     return Promise.reject(error)

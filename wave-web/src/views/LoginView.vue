@@ -15,7 +15,7 @@
             <el-form-item label="短信验证码">
               <div class="code-row">
                 <el-input v-model="form.code" placeholder="请输入6位验证码" maxlength="6" />
-                <el-button :disabled="countdown > 0" @click="handleSendCode">
+                <el-button :disabled="countdown > 0 || sendingCode" :loading="sendingCode" @click="handleSendCode">
                   {{ countdown > 0 ? `${countdown}s后重发` : '获取验证码' }}
                 </el-button>
               </div>
@@ -48,37 +48,59 @@
 </template>
 
 <script setup>
-import { ref, reactive } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, reactive, onUnmounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { sendSmsCode, loginUser } from '@/api'
 import { useUserStore } from '@/stores/user'
 
+const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 
 const mode = ref('sms')
 const submitting = ref(false)
+const sendingCode = ref(false)
 const countdown = ref(0)
+let countdownTimer = null
 const form = reactive({
   phone: '13800138000',
   code: '',
   password: ''
 })
 
+function clearCountdownTimer() {
+  if (countdownTimer) {
+    clearInterval(countdownTimer)
+    countdownTimer = null
+  }
+}
+
 async function handleSendCode() {
+  if (sendingCode.value || countdown.value > 0) return
   if (!/^1[3-9]\d{9}$/.test(form.phone)) {
     ElMessage.warning('请输入有效的11位手机号')
     return
   }
-  const code = await sendSmsCode(form.phone)
-  form.code = code || ''
-  ElMessage.success(`验证码已发送${code ? '（联调码：' + code + '）' : ''}`)
-  countdown.value = 60
-  const timer = setInterval(() => {
-    countdown.value -= 1
-    if (countdown.value <= 0) clearInterval(timer)
-  }, 1000)
+  sendingCode.value = true
+  try {
+    const code = await sendSmsCode(form.phone)
+    form.code = code || ''
+    ElMessage.success(`验证码已发送${code ? '（联调码：' + code + '）' : ''}`)
+    clearCountdownTimer()
+    countdown.value = 60
+    countdownTimer = setInterval(() => {
+      countdown.value -= 1
+      if (countdown.value <= 0) clearCountdownTimer()
+    }, 1000)
+  } finally {
+    sendingCode.value = false
+  }
+}
+
+function resolveRedirectPath() {
+  const target = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+  return target.startsWith('/') && !target.startsWith('//') ? target : '/index'
 }
 
 async function handleLogin() {
@@ -94,11 +116,13 @@ async function handleLogin() {
     const res = await loginUser(payload)
     userStore.setAuth(res.token, res.user)
     ElMessage.success(`欢迎回来，${res.user?.nickName || 'SpotWave用户'}`)
-    router.push('/index')
+    router.replace(resolveRedirectPath())
   } finally {
     submitting.value = false
   }
 }
+
+onUnmounted(clearCountdownTimer)
 </script>
 
 <style scoped>
