@@ -118,13 +118,17 @@ services:
       retries: 3
     image: openresty/openresty:1.25.3.2-alpine
     container_name: spotwave-openresty
+    command: ["/bin/sh", "/etc/spotwave/start.sh"]
     restart: unless-stopped
+    environment:
+      SPOTWAVE_EDGE_EVICT_TOKEN: ${SPOTWAVE_EDGE_EVICT_TOKEN:-spotwave-internal-evict-2026}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "8080:80"
     volumes:
-      - ./docker/openresty/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - ./docker/openresty/nginx.conf:/etc/spotwave/nginx.conf.template:ro
+      - ./docker/openresty/start.sh:/etc/spotwave/start.sh:ro
       - ./docker/openresty/lua:/usr/local/openresty/nginx/lua:ro
 
   canal-server:
