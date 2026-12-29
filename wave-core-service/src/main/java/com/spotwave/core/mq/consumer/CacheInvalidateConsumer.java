@@ -41,7 +41,8 @@ public class CacheInvalidateConsumer extends AbstractConsumerHandler<CacheInvali
 
     @KafkaListener(
             topics = MqConstants.TOPIC_CACHE_INVALIDATE,
-            groupId = "spotwave-cache-invalidate-group-#{T(java.util.UUID).randomUUID().toString().substring(0,8)}"
+            groupId = "spotwave-cache-invalidate-group-#{T(java.util.UUID).randomUUID().toString().substring(0,8)}",
+            properties = {"auto.offset.reset=latest"}
     )
     public void onMessage(ConsumerRecord<String, String> record, Acknowledgment acknowledgment) {
         handleRecord(record, acknowledgment);

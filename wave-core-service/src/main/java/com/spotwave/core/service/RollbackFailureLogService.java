@@ -8,6 +8,8 @@ import com.spotwave.core.mapper.RollbackFailureLogMapper;
 import com.spotwave.idgen.core.SnowflakeIdGenerator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -22,6 +24,7 @@ public class RollbackFailureLogService extends ServiceImpl<RollbackFailureLogMap
 
     private final SnowflakeIdGenerator snowflakeIdGenerator;
 
+    @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
     public RollbackFailureLog recordFailure(Long orderId,
                                             Long userId,
                                             Long voucherId,
@@ -60,6 +63,18 @@ public class RollbackFailureLogService extends ServiceImpl<RollbackFailureLogMap
                 .set(RollbackFailureLog::getStatus, 1)
                 .set(RollbackFailureLog::getUpdateTime, LocalDateTime.now())
                 .eq(RollbackFailureLog::getId, id)
+                .update();
+    }
+
+    public boolean markCompensatedByOrderId(Long orderId) {
+        if (orderId == null) {
+            return false;
+        }
+        return lambdaUpdate()
+                .set(RollbackFailureLog::getStatus, 1)
+                .set(RollbackFailureLog::getUpdateTime, LocalDateTime.now())
+                .eq(RollbackFailureLog::getOrderId, orderId)
+                .eq(RollbackFailureLog::getStatus, 0)
                 .update();
     }
 }

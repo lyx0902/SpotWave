@@ -35,8 +35,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Operational automation service handling:
@@ -54,7 +55,10 @@ public class AutoIssueVoucherService {
     private final ShopMapper shopMapper;
     private final ObjectProvider<DelayQueueContext> delayQueueContextProvider;
 
-    private final List<String> restockNotificationFeed = new CopyOnWriteArrayList<>();
+    private static final int MAX_NOTIFICATION_FEED_SIZE = 500;
+
+    private final ConcurrentLinkedDeque<String> restockNotificationFeed = new ConcurrentLinkedDeque<>();
+    private final AtomicInteger restockFeedSize = new AtomicInteger(0);
 
     /**
      * Subscribes a user to a sold-out voucher's restock reminder queue.
@@ -203,17 +207,22 @@ public class AutoIssueVoucherService {
         int notified = 0;
 
         for (String uidStr : subscribers) {
+            Long removed = redisCache.zRemove(queueKey, uidStr);
+            if (removed == null || removed <= 0L) {
+                continue;
+            }
             Long uid = Long.valueOf(uidStr);
-            redisCache.zRemove(queueKey, uidStr);
             RedisKeyBuild detailKey = RedisKeyBuild.createRedisKey(RedisKeyManage.VOUCHER_SUBSCRIBE_DETAIL, voucherId, uid);
             redisCache.hPut(detailKey, "status", String.valueOf(SubscribeStatus.NOTIFIED.getCode()));
             redisCache.hPut(detailKey, "notifyTime", nowStr);
 
             String record = String.format("【SpotWave到券提醒】您订阅的「%s」已释放%d张库存（来源:%s），请尽快前往抢购！[userId=%d]",
                     title, availableDelta, triggerSource, uid);
-            restockNotificationFeed.add(record);
-            if (restockNotificationFeed.size() > 500) {
-                restockNotificationFeed.remove(0);
+            restockNotificationFeed.addLast(record);
+            if (restockFeedSize.incrementAndGet() > MAX_NOTIFICATION_FEED_SIZE) {
+                if (restockNotificationFeed.pollFirst() != null) {
+                    restockFeedSize.decrementAndGet();
+                }
             }
             notified++;
         }

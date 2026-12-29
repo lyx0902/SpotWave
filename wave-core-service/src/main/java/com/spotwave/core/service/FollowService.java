@@ -12,13 +12,17 @@ import com.spotwave.redis.core.RedisCache;
 import com.spotwave.redis.core.RedisKeyBuild;
 import com.spotwave.redis.core.RedisKeyManage;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Social follow graph service with Redis Set common-follow intersection.
@@ -41,6 +45,9 @@ public class FollowService extends ServiceImpl<FollowMapper, Follow> {
         }
         RedisKeyBuild followKey = RedisKeyBuild.createRedisKey(RedisKeyManage.FOLLOW_SET, currentUserId);
         if (Boolean.TRUE.equals(isFollow)) {
+            if (userService.getById(followUserId) == null) {
+                throw new BaseException(BaseCode.USER_NOT_EXIST);
+            }
             long exists = lambdaQuery()
                     .eq(Follow::getUserId, currentUserId)
                     .eq(Follow::getFollowUserId, followUserId)
@@ -51,10 +58,18 @@ public class FollowService extends ServiceImpl<FollowMapper, Follow> {
                         .followUserId(followUserId)
                         .createTime(LocalDateTime.now())
                         .build();
-                if (save(relation)) {
-                    redisCache.sAdd(followKey, String.valueOf(followUserId));
-                    userInfoService.adjustFollowee(currentUserId, 1);
-                    userInfoService.adjustFans(followUserId, 1);
+                try {
+                    if (save(relation)) {
+                        userInfoService.adjustFollowee(currentUserId, 1);
+                        userInfoService.adjustFans(followUserId, 1);
+                        runAfterCommit(() -> {
+                            redisCache.sAdd(followKey, String.valueOf(followUserId));
+                            redisCache.expire(followKey, 30L, TimeUnit.DAYS);
+                        });
+                    }
+                } catch (DuplicateKeyException ignored) {
+                    // Concurrent duplicate follow already persisted
+                    runAfterCommit(() -> redisCache.sAdd(followKey, String.valueOf(followUserId)));
                 }
             }
         } else {
@@ -62,9 +77,9 @@ public class FollowService extends ServiceImpl<FollowMapper, Follow> {
                     .eq(Follow::getUserId, currentUserId)
                     .eq(Follow::getFollowUserId, followUserId));
             if (removed) {
-                redisCache.sRemove(followKey, String.valueOf(followUserId));
                 userInfoService.adjustFollowee(currentUserId, -1);
                 userInfoService.adjustFans(followUserId, -1);
+                runAfterCommit(() -> redisCache.sRemove(followKey, String.valueOf(followUserId)));
             }
         }
     }
@@ -78,13 +93,20 @@ public class FollowService extends ServiceImpl<FollowMapper, Follow> {
         if (Boolean.TRUE.equals(member)) {
             return true;
         }
-        return lambdaQuery()
+        boolean dbExists = lambdaQuery()
                 .eq(Follow::getUserId, currentUserId)
                 .eq(Follow::getFollowUserId, followUserId)
                 .count() > 0;
+        if (dbExists) {
+            redisCache.sAdd(followKey, String.valueOf(followUserId));
+            redisCache.expire(followKey, 30L, TimeUnit.DAYS);
+        }
+        return dbExists;
     }
 
     public List<UserDto> commonFollows(Long currentUserId, Long targetUserId) {
+        ensureFollowSetLoaded(currentUserId);
+        ensureFollowSetLoaded(targetUserId);
         RedisKeyBuild key1 = RedisKeyBuild.createRedisKey(RedisKeyManage.FOLLOW_SET, currentUserId);
         RedisKeyBuild key2 = RedisKeyBuild.createRedisKey(RedisKeyManage.FOLLOW_SET, targetUserId);
         Set<String> intersect = redisCache.sIntersect(key1, key2);
@@ -101,6 +123,35 @@ public class FollowService extends ServiceImpl<FollowMapper, Follow> {
                         .level(userInfoService.getMemberLevel(u.getId()))
                         .build())
                 .toList();
+    }
+
+    private void ensureFollowSetLoaded(Long userId) {
+        if (userId == null) {
+            return;
+        }
+        RedisKeyBuild followKey = RedisKeyBuild.createRedisKey(RedisKeyManage.FOLLOW_SET, userId);
+        if (Boolean.TRUE.equals(redisCache.hasKey(followKey))) {
+            return;
+        }
+        List<Follow> rows = lambdaQuery().eq(Follow::getUserId, userId).list();
+        if (rows != null && !rows.isEmpty()) {
+            String[] members = rows.stream().map(f -> String.valueOf(f.getFollowUserId())).toArray(String[]::new);
+            redisCache.sAdd(followKey, members);
+            redisCache.expire(followKey, 30L, TimeUnit.DAYS);
+        }
+    }
+
+    private void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 
     public List<Long> listFollowerIds(Long followUserId) {

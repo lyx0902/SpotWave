@@ -15,5 +15,6 @@ public class CanalSyncProperties {
     private boolean enabled = true;
     private String topic = "spotwave-canal-binlog";
     private String openrestyEvictUrl = "http://127.0.0.1:8080/internal/cache/evict";
+    private String openrestyEvictToken = "spotwave-internal-evict-2026";
     private boolean openrestyEvictEnabled = false;
 }

@@ -1,12 +1,14 @@
 package com.spotwave.core.service;
 
 import cn.hutool.core.util.RandomUtil;
+import cn.hutool.crypto.digest.BCrypt;
 import cn.hutool.crypto.digest.DigestUtil;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.spotwave.common.constant.WaveConstants;
 import com.spotwave.common.enums.BaseCode;
 import com.spotwave.common.exception.BaseException;
 import com.spotwave.common.util.DateUtils;
+import com.spotwave.core.config.SpotWaveAuthProperties;
 import com.spotwave.core.context.UserHolder;
 import com.spotwave.core.entity.Sign;
 import com.spotwave.core.entity.User;
@@ -27,12 +29,17 @@ import com.spotwave.redisson.bloom.core.BloomFilterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.connection.BitFieldSubCommands;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -47,6 +54,8 @@ import java.util.regex.Pattern;
 public class UserService extends ServiceImpl<UserMapper, User> {
 
     private static final Pattern PHONE_PATTERN = Pattern.compile("^1[3-9]\\d{9}$");
+    private static final Pattern DATE_COMPACT_PATTERN = Pattern.compile("^\\d{8}$");
+    private static final DateTimeFormatter COMPACT_DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
 
     private final RedisCache redisCache;
     private final UserPhoneService userPhoneService;
@@ -54,14 +63,33 @@ public class UserService extends ServiceImpl<UserMapper, User> {
     private final SignMapper signMapper;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
     private final ObjectProvider<BloomFilterRegistry> bloomFilterRegistryProvider;
+    private SpotWaveAuthProperties authProperties = new SpotWaveAuthProperties();
+
+    @Autowired(required = false)
+    public void setAuthProperties(SpotWaveAuthProperties authProperties) {
+        if (authProperties != null) {
+            this.authProperties = authProperties;
+        }
+    }
 
     public String sendCode(String phone) {
         validatePhone(phone);
+        String trimmed = phone.trim();
+        long cooldownSec = authProperties == null ? 60L : Math.max(1L, authProperties.getSmsCooldownSeconds());
+        RedisKeyBuild cooldownKey = RedisKeyBuild.createRedisKey(RedisKeyManage.LOGIN_CODE_COOLDOWN, trimmed);
+        Boolean acquired = redisCache.setIfAbsent(cooldownKey, "1", cooldownSec, TimeUnit.SECONDS);
+        if (Boolean.FALSE.equals(acquired) && Boolean.TRUE.equals(redisCache.hasKey(cooldownKey))) {
+            throw new BaseException(BaseCode.RATE_LIMIT_EXCEEDED, "短信验证码发送过于频繁，请" + cooldownSec + "秒后重试");
+        }
         String code = RandomUtil.randomNumbers(6);
-        RedisKeyBuild codeKey = RedisKeyBuild.createRedisKey(RedisKeyManage.LOGIN_CODE, phone);
+        RedisKeyBuild codeKey = RedisKeyBuild.createRedisKey(RedisKeyManage.LOGIN_CODE, trimmed);
         redisCache.set(codeKey, code, WaveConstants.LOGIN_CODE_TTL_MINUTES, TimeUnit.MINUTES);
-        log.info("SpotWave SMS verification code issued for phone={}: {}", maskPhone(phone), code);
-        return code;
+        log.info("SpotWave SMS verification code issued for phone={}", maskPhone(trimmed));
+        if (authProperties != null && authProperties.isDevReturnSmsCode()) {
+            log.debug("SpotWave DEV SMS code for {}: {}", maskPhone(trimmed), code);
+            return code;
+        }
+        return "验证码已发送，请查收短信";
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -87,8 +115,7 @@ public class UserService extends ServiceImpl<UserMapper, User> {
                 throw new BaseException(BaseCode.PASSWORD_INVALID);
             }
             user = getById(userId);
-            String hashed = DigestUtil.md5Hex(form.getPassword());
-            if (user == null || (!hashed.equals(user.getPassword()) && !form.getPassword().equals(user.getPassword()))) {
+            if (user == null || !verifyAndUpgradePassword(user, form.getPassword())) {
                 throw new BaseException(BaseCode.PASSWORD_INVALID);
             }
         } else {
@@ -174,6 +201,7 @@ public class UserService extends ServiceImpl<UserMapper, User> {
                     .nickName(user.getNickName())
                     .icon(user.getIcon())
                     .level(updatedInfo.getLevel())
+                    .role(resolveUserRole(user.getId()))
                     .build();
             redisCache.setJson(
                     RedisKeyBuild.createRedisKey(RedisKeyManage.LOGIN_USER_TOKEN, normalized),
@@ -246,10 +274,10 @@ public class UserService extends ServiceImpl<UserMapper, User> {
     }
 
     /**
-     * Records a unique daily visitor in Redis HyperLogLog.
+     * Records a unique daily visitor in Redis HyperLogLog with strict date validation.
      */
     public long recordDailyUv(String visitorKey, String dateCompact) {
-        String date = (dateCompact == null || dateCompact.isBlank()) ? DateUtils.formatTodayCompact() : dateCompact;
+        String date = validateAndResolveUvDate(dateCompact);
         RedisKeyBuild uvKey = RedisKeyBuild.createRedisKey(RedisKeyManage.UV_DAILY, date);
         redisCache.pfAdd(uvKey, visitorKey);
         redisCache.expire(uvKey, 30L, TimeUnit.DAYS);
@@ -257,7 +285,7 @@ public class UserService extends ServiceImpl<UserMapper, User> {
     }
 
     public long getDailyUv(String dateCompact) {
-        String date = (dateCompact == null || dateCompact.isBlank()) ? DateUtils.formatTodayCompact() : dateCompact;
+        String date = validateAndResolveUvDate(dateCompact);
         RedisKeyBuild uvKey = RedisKeyBuild.createRedisKey(RedisKeyManage.UV_DAILY, date);
         return redisCache.pfCount(uvKey);
     }
@@ -267,7 +295,7 @@ public class UserService extends ServiceImpl<UserMapper, User> {
         String resolvedNick = (nickName == null || nickName.isBlank())
                 ? WaveConstants.USER_NICK_NAME_PREFIX + RandomUtil.randomString(6)
                 : nickName.trim();
-        String encodedPwd = (rawPassword == null || rawPassword.isBlank()) ? "" : DigestUtil.md5Hex(rawPassword);
+        String encodedPwd = (rawPassword == null || rawPassword.isBlank()) ? "" : encodePassword(rawPassword);
 
         User user = User.builder()
                 .id(userId)
@@ -296,12 +324,73 @@ public class UserService extends ServiceImpl<UserMapper, User> {
                 .nickName(user.getNickName())
                 .icon(user.getIcon())
                 .level(level)
+                .role(resolveUserRole(user.getId()))
                 .build();
         String token = UUID.randomUUID().toString().replace("-", "");
         RedisKeyBuild tokenKey = RedisKeyBuild.createRedisKey(RedisKeyManage.LOGIN_USER_TOKEN, token);
         redisCache.setJson(tokenKey, userDto, WaveConstants.LOGIN_USER_TTL_MINUTES, TimeUnit.MINUTES);
         recordDailyUv(String.valueOf(user.getId()), null);
         return LoginVo.builder().token(token).user(userDto).build();
+    }
+
+    public String encodePassword(String rawPassword) {
+        return BCrypt.hashpw(rawPassword, BCrypt.gensalt());
+    }
+
+    /**
+     * Verifies password against BCrypt hashes (or seamlessly migrates legacy seeded 32-char MD5 hashes to BCrypt).
+     * Never accepts raw stored hash equality (blocks pass-the-hash).
+     */
+    public boolean verifyAndUpgradePassword(User user, String rawPassword) {
+        if (user == null || rawPassword == null || rawPassword.isBlank()) {
+            return false;
+        }
+        String stored = user.getPassword();
+        if (stored == null || stored.isBlank()) {
+            return false;
+        }
+        if (stored.startsWith("$2a$") || stored.startsWith("$2b$") || stored.startsWith("$2y$")) {
+            return BCrypt.checkpw(rawPassword, stored);
+        }
+        // Legacy seeded MD5 compatibility: verify via constant-time compare and lazily re-hash to BCrypt
+        String md5 = DigestUtil.md5Hex(rawPassword);
+        if (MessageDigest.isEqual(md5.getBytes(StandardCharsets.UTF_8), stored.toLowerCase().getBytes(StandardCharsets.UTF_8))) {
+            try {
+                user.setPassword(encodePassword(rawPassword));
+                user.setUpdateTime(LocalDateTime.now());
+                if (getBaseMapper() != null) {
+                    updateById(user);
+                }
+            } catch (Exception ex) {
+                log.debug("Deferred BCrypt password upgrade for userId={}: {}", user.getId(), ex.getMessage());
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private String resolveUserRole(Long userId) {
+        return authProperties == null ? "USER" : authProperties.resolveRole(userId);
+    }
+
+    private String validateAndResolveUvDate(String dateCompact) {
+        if (dateCompact == null || dateCompact.isBlank()) {
+            return DateUtils.formatTodayCompact();
+        }
+        String trimmed = dateCompact.trim();
+        if (!DATE_COMPACT_PATTERN.matcher(trimmed).matches()) {
+            throw new BaseException(BaseCode.PARAMETER_ERROR, "日期格式必须为 yyyyMMdd");
+        }
+        try {
+            LocalDate parsed = LocalDate.parse(trimmed, COMPACT_DATE_FMT);
+            LocalDate today = DateUtils.now().toLocalDate();
+            if (parsed.isBefore(today.minusDays(365)) || parsed.isAfter(today.plusDays(1))) {
+                throw new BaseException(BaseCode.PARAMETER_ERROR, "日期超出允许查询范围");
+            }
+            return trimmed;
+        } catch (DateTimeParseException ex) {
+            throw new BaseException(BaseCode.PARAMETER_ERROR, "非法日期值");
+        }
     }
 
     private void validatePhone(String phone) {

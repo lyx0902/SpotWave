@@ -14,6 +14,7 @@ import com.spotwave.common.util.DateUtils;
 import com.spotwave.core.cache.LogicalExpireData;
 import com.spotwave.core.entity.Shop;
 import com.spotwave.core.mapper.ShopMapper;
+import com.spotwave.core.mq.producer.CacheInvalidateProducer;
 import com.spotwave.core.observability.SpotWaveMetrics;
 import com.spotwave.core.search.SearchSyncProducer;
 import com.spotwave.redis.core.RedisCache;
@@ -34,6 +35,8 @@ import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -64,6 +67,8 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
     private final ObjectProvider<ServiceLockTool> serviceLockToolProvider;
     private SpotWaveMetrics spotWaveMetrics;
     private SearchSyncProducer searchSyncProducer;
+    private CacheInvalidateProducer cacheInvalidateProducer;
+    private volatile boolean shopBloomKnownNonEmpty;
 
     @Autowired(required = false)
     public void setSpotWaveMetrics(SpotWaveMetrics spotWaveMetrics) {
@@ -73,6 +78,11 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
     @Autowired(required = false)
     public void setSearchSyncProducer(SearchSyncProducer searchSyncProducer) {
         this.searchSyncProducer = searchSyncProducer;
+    }
+
+    @Autowired(required = false)
+    public void setCacheInvalidateProducer(CacheInvalidateProducer cacheInvalidateProducer) {
+        this.cacheInvalidateProducer = cacheInvalidateProducer;
     }
 
     private final Cache<Long, Shop> localShopCache = Caffeine.newBuilder()
@@ -98,11 +108,16 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
             return localHit;
         }
 
-        // L2: Redisson Bloom Filter penetration guard
+        // L2: Redisson Bloom Filter penetration guard (caches warmed state to skip redundant count() RPCs)
         BloomFilterRegistry bloomRegistry = bloomFilterRegistryProvider.getIfAvailable();
         if (bloomRegistry != null) {
             var shopFilter = bloomRegistry.getOrCreate("shop");
-            if (shopFilter.count() > 0 && !shopFilter.contains(String.valueOf(id))) {
+            boolean ready = shopBloomKnownNonEmpty;
+            if (!ready && shopFilter.count() > 0) {
+                shopBloomKnownNonEmpty = true;
+                ready = true;
+            }
+            if (ready && !shopFilter.contains(String.valueOf(id))) {
                 recordCacheMetric("bloom_reject");
                 throw new BaseException(BaseCode.SHOP_NOT_EXIST);
             }
@@ -160,6 +175,11 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
     }
 
     private Shop loadAndCacheShop(Long id) {
+        RedisKeyBuild nullKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_NULL, id);
+        if (Boolean.TRUE.equals(redisCache.hasKey(nullKey))) {
+            recordCacheMetric("l2_redis");
+            throw new BaseException(BaseCode.SHOP_NOT_EXIST);
+        }
         RedisKeyBuild shopKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_DETAIL, id);
         String recheck = redisCache.get(shopKey);
         LogicalExpireData<Shop> entry = decodeShop(id, recheck);
@@ -172,7 +192,6 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         Shop shop = getById(id);
         if (shop == null) {
             evictShopCache(id);
-            RedisKeyBuild nullKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_NULL, id);
             redisCache.set(nullKey, "NULL", WaveConstants.CACHE_NULL_TTL_MINUTES, TimeUnit.MINUTES);
             throw new BaseException(BaseCode.SHOP_NOT_EXIST);
         }
@@ -211,6 +230,10 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
 
     public void evictLocalShop(Long id) {
         localShopCache.invalidate(id);
+    }
+
+    public void evictAllLocalShops() {
+        localShopCache.invalidateAll();
     }
 
     public void evictShopCache(Long id) {
@@ -300,19 +323,20 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         shop.setCreateTime(LocalDateTime.now());
         shop.setUpdateTime(LocalDateTime.now());
         save(shop);
-        BloomFilterRegistry registry = bloomFilterRegistryProvider.getIfAvailable();
-        if (registry != null) {
-            registry.getOrCreate("shop").add(String.valueOf(shop.getId()));
-        }
-        if (shop.getTypeId() != null && shop.getX() != null && shop.getY() != null) {
-            RedisKeyBuild geoKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_GEO, shop.getTypeId());
-            redisCache.geoAdd(geoKey, new Point(shop.getX(), shop.getY()), String.valueOf(shop.getId()));
-        }
-        writeShopCache(shop);
-        if (searchSyncProducer != null) {
-            searchSyncProducer.emitUpsert("SHOP", shop.getId());
-        }
-        return shop.getId();
+        Long shopId = shop.getId();
+        runAfterCommit(() -> {
+            BloomFilterRegistry registry = bloomFilterRegistryProvider.getIfAvailable();
+            if (registry != null) {
+                registry.getOrCreate("shop").add(String.valueOf(shopId));
+                shopBloomKnownNonEmpty = true;
+            }
+            updateShopGeoIndex(shop);
+            writeShopCache(shop);
+            if (searchSyncProducer != null) {
+                searchSyncProducer.emitUpsert("SHOP", shopId);
+            }
+        });
+        return shopId;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -320,11 +344,50 @@ public class ShopService extends ServiceImpl<ShopMapper, Shop> {
         if (shop.getId() == null) {
             throw new BaseException(BaseCode.PARAMETER_ERROR, "商户ID不能为空");
         }
+        Shop previous = getById(shop.getId());
         shop.setUpdateTime(LocalDateTime.now());
         updateById(shop);
-        evictShopCache(shop.getId());
-        if (searchSyncProducer != null) {
-            searchSyncProducer.emitUpsert("SHOP", shop.getId());
+        Long shopId = shop.getId();
+        runAfterCommit(() -> {
+            if (previous != null && previous.getTypeId() != null
+                    && shop.getTypeId() != null && !previous.getTypeId().equals(shop.getTypeId())) {
+                redisCache.zRemove(RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_GEO, previous.getTypeId()),
+                        String.valueOf(shopId));
+            }
+            updateShopGeoIndex(shop);
+            evictShopCache(shopId);
+            if (cacheInvalidateProducer != null) {
+                cacheInvalidateProducer.broadcastSync(null, shopId, "SHOP_UPDATE", 0L);
+            }
+            if (searchSyncProducer != null) {
+                searchSyncProducer.emitUpsert("SHOP", shopId);
+            }
+        });
+    }
+
+    private void updateShopGeoIndex(Shop shop) {
+        if (shop == null || shop.getId() == null || shop.getX() == null || shop.getY() == null) {
+            return;
+        }
+        Point point = new Point(shop.getX(), shop.getY());
+        if (shop.getTypeId() != null) {
+            redisCache.geoAdd(RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_GEO, shop.getTypeId()),
+                    point, String.valueOf(shop.getId()));
+        }
+        redisCache.geoAdd(RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_GEO, 0L),
+                point, String.valueOf(shop.getId()));
+    }
+
+    private void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
         }
     }
 }

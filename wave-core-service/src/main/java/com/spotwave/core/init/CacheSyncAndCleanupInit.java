@@ -60,6 +60,15 @@ public class CacheSyncAndCleanupInit implements ApplicationRunner {
                 redisCache.geoAdd(geoKey, locations);
             });
 
+            // Also populate all-category GEO index (typeId = 0) so "全部分类 + 附近距离(GEO)" works seamlessly
+            List<RedisGeoCommands.GeoLocation<String>> allLocations = shops.stream()
+                    .filter(s -> s.getX() != null && s.getY() != null)
+                    .map(s -> new RedisGeoCommands.GeoLocation<>(String.valueOf(s.getId()), new Point(s.getX(), s.getY())))
+                    .toList();
+            if (!allLocations.isEmpty()) {
+                redisCache.geoAdd(RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_GEO, 0L), allLocations);
+            }
+
             shops.forEach(shopService::writeShopCache);
             log.info("SpotWave CacheSyncAndCleanupInit completed: warmed {} shops across {} GEO categories",
                     shops.size(), byType.size());

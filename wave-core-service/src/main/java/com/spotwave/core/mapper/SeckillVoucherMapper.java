@@ -14,4 +14,7 @@ public interface SeckillVoucherMapper extends BaseMapper<SeckillVoucher> {
 
     @Update("UPDATE tb_seckill_voucher SET stock = stock + #{delta}, update_time = NOW() WHERE voucher_id = #{voucherId}")
     int restoreStock(@Param("voucherId") Long voucherId, @Param("delta") int delta);
+
+    @Update("UPDATE tb_seckill_voucher SET stock = stock + #{delta}, init_stock = GREATEST(init_stock, stock + #{delta}), update_time = NOW() WHERE voucher_id = #{voucherId} AND stock + #{delta} >= 0")
+    int adjustStockAtomically(@Param("voucherId") Long voucherId, @Param("delta") int delta);
 }

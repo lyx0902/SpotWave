@@ -36,6 +36,25 @@ public class SpotWaveSearchService {
     private final ElasticsearchRestClient esClient;
     private final ShopMapper shopMapper;
     private final BlogMapper blogMapper;
+    private volatile boolean indicesInitialized;
+
+    public boolean ensureIndicesInitialized() {
+        if (!properties.isEnabled()) {
+            return false;
+        }
+        if (indicesInitialized) {
+            return true;
+        }
+        synchronized (this) {
+            if (indicesInitialized) {
+                return true;
+            }
+            boolean shopOk = esClient.ensureIndex(properties.getShopIndex(), loadResource("es/spotwave_shop_mapping.json"));
+            boolean blogOk = esClient.ensureIndex(properties.getBlogIndex(), loadResource("es/spotwave_blog_mapping.json"));
+            indicesInitialized = shopOk && blogOk;
+            return indicesInitialized;
+        }
+    }
 
     public List<ShopSearchResultVo> searchShops(HybridSearchDto dto) {
         if (properties.isEnabled()) {
@@ -63,6 +82,7 @@ public class SpotWaveSearchService {
         if (!properties.isEnabled() || shopId == null) {
             return false;
         }
+        ensureIndicesInitialized();
         Shop shop = shopMapper.selectById(shopId);
         if (shop == null) {
             return deleteShopDoc(shopId);
@@ -79,6 +99,7 @@ public class SpotWaveSearchService {
         if (!properties.isEnabled() || blogId == null) {
             return false;
         }
+        ensureIndicesInitialized();
         Blog blog = blogMapper.selectById(blogId);
         if (blog == null) {
             return deleteBlogDoc(blogId);
@@ -93,7 +114,7 @@ public class SpotWaveSearchService {
     }
 
     /**
-     * Rebuilds both shop and blog Elasticsearch indices in full via Bulk API.
+     * Rebuilds both shop and blog Elasticsearch indices cleanly (deleting any stale/dynamic mapping first).
      */
     public Map<String, Object> rebuildAllIndices() {
         Map<String, Object> summary = new LinkedHashMap<>();
@@ -102,8 +123,15 @@ public class SpotWaveSearchService {
             summary.put("message", "spotwave.search.es.enabled=false, skipped ES rebuild");
             return summary;
         }
-        boolean shopIndexReady = esClient.ensureIndex(properties.getShopIndex(), loadResource("es/spotwave_shop_mapping.json"));
-        boolean blogIndexReady = esClient.ensureIndex(properties.getBlogIndex(), loadResource("es/spotwave_blog_mapping.json"));
+        String shopMapping = loadResource("es/spotwave_shop_mapping.json");
+        String blogMapping = loadResource("es/spotwave_blog_mapping.json");
+        esClient.deleteIndex(properties.getShopIndex());
+        esClient.deleteIndex(properties.getBlogIndex());
+        indicesInitialized = false;
+
+        boolean shopIndexReady = esClient.ensureIndex(properties.getShopIndex(), shopMapping);
+        boolean blogIndexReady = esClient.ensureIndex(properties.getBlogIndex(), blogMapping);
+        indicesInitialized = shopIndexReady && blogIndexReady;
 
         List<Shop> shops = shopMapper.selectList(null);
         Map<Long, Shop> shopMap = new HashMap<>();
@@ -212,10 +240,12 @@ public class SpotWaveSearchService {
             if (dto.getTypeId() != null && !dto.getTypeId().equals(s.getTypeId())) {
                 continue;
             }
-            if (dto.getMaxAvgPrice() != null && s.getAvgPrice() != null && s.getAvgPrice() > dto.getMaxAvgPrice()) {
+            if (dto.getMaxAvgPrice() != null && dto.getMaxAvgPrice() > 0
+                    && s.getAvgPrice() != null && s.getAvgPrice() > dto.getMaxAvgPrice()) {
                 continue;
             }
-            if (dto.getMinScore() != null && s.getScore() != null && s.getScore() < dto.getMinScore()) {
+            if (dto.getMinScore() != null && dto.getMinScore() > 0
+                    && s.getScore() != null && s.getScore() < dto.getMinScore()) {
                 continue;
             }
             if (!kw.isEmpty()) {
@@ -228,15 +258,19 @@ public class SpotWaveSearchService {
             }
             Double distKm = null;
             double geoBoost = 1.0;
+            boolean hasRadiusFilter = dto.getX() != null && dto.getY() != null
+                    && dto.getRadiusKm() != null && dto.getRadiusKm() > 0;
             if (dto.getX() != null && dto.getY() != null && s.getX() != null && s.getY() != null) {
                 distKm = haversineKm(dto.getY(), dto.getX(), s.getY(), s.getX());
-                if (dto.getRadiusKm() != null && dto.getRadiusKm() > 0 && distKm > dto.getRadiusKm()) {
+                if (hasRadiusFilter && distKm > dto.getRadiusKm()) {
                     continue;
                 }
                 geoBoost = Math.exp(-Math.pow(distKm / 3.0, 2));
+            } else if (hasRadiusFilter) {
+                continue;
             }
             double composite = geoBoost * ((s.getScore() == null ? 40 : s.getScore()) * 0.1)
-                    * Math.log1p(s.getSold() == null ? 1 : s.getSold());
+                    * Math.log(2.0 + (s.getSold() == null ? 0 : s.getSold()));
             matched.add(ShopSearchResultVo.builder()
                     .id(s.getId())
                     .name(s.getName())
@@ -261,9 +295,17 @@ public class SpotWaveSearchService {
         String kw = dto.getKeyword() == null ? "" : dto.getKeyword().trim().toLowerCase();
         List<Blog> all = blogMapper.selectList(null);
         Map<Long, Shop> shopCache = new HashMap<>();
+        List<Shop> allShops = shopMapper.selectList(null);
+        if (allShops != null) {
+            for (Shop s : allShops) {
+                shopCache.put(s.getId(), s);
+            }
+        }
         List<BlogSearchResultVo> matched = new ArrayList<>();
+        boolean hasRadiusFilter = dto.getX() != null && dto.getY() != null
+                && dto.getRadiusKm() != null && dto.getRadiusKm() > 0;
         for (Blog b : all) {
-            Shop shop = b.getShopId() == null ? null : shopCache.computeIfAbsent(b.getShopId(), shopMapper::selectById);
+            Shop shop = b.getShopId() == null ? null : shopCache.get(b.getShopId());
             String shopName = shop == null ? "" : shop.getName();
             if (!kw.isEmpty()) {
                 String haystack = ((b.getTitle() == null ? "" : b.getTitle()) + " "
@@ -276,10 +318,12 @@ public class SpotWaveSearchService {
             double geoBoost = 1.0;
             if (dto.getX() != null && dto.getY() != null && shop != null && shop.getX() != null && shop.getY() != null) {
                 distKm = haversineKm(dto.getY(), dto.getX(), shop.getY(), shop.getX());
-                if (dto.getRadiusKm() != null && dto.getRadiusKm() > 0 && distKm > dto.getRadiusKm()) {
+                if (hasRadiusFilter && distKm > dto.getRadiusKm()) {
                     continue;
                 }
                 geoBoost = Math.exp(-Math.pow(distKm / 5.0, 2));
+            } else if (hasRadiusFilter) {
+                continue;
             }
             String content = b.getContent() == null ? "" : b.getContent();
             matched.add(BlogSearchResultVo.builder()
@@ -293,7 +337,7 @@ public class SpotWaveSearchService {
                     .liked(b.getLiked())
                     .comments(b.getComments())
                     .distanceKm(distKm)
-                    .relevanceScore(geoBoost * Math.log1p(b.getLiked() == null ? 1 : b.getLiked()))
+                    .relevanceScore(geoBoost * Math.log(2.0 + (b.getLiked() == null ? 0 : b.getLiked())))
                     .source("mysql_fallback")
                     .build());
         }
@@ -364,7 +408,7 @@ public class SpotWaveSearchService {
         try {
             return new String(new ClassPathResource(path).getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         } catch (Exception ex) {
-            return "{}";
+            throw new IllegalStateException("Failed to load Elasticsearch mapping resource: " + path, ex);
         }
     }
 }

@@ -67,6 +67,11 @@ public class SpotWaveAiDataProviderImpl implements SpotWaveAiDataProvider {
                 .pageSize(safeLimit)
                 .build();
         List<ShopSearchResultVo> shops = spotWaveSearchService.searchShops(dto);
+        // If a tight 10km radius returns no matches (e.g. out-of-city coordinates), relax radius while preserving distance ranking.
+        if ((shops == null || shops.isEmpty()) && x != null && y != null) {
+            dto.setRadiusKm(null);
+            shops = spotWaveSearchService.searchShops(dto);
+        }
         List<Map<String, Object>> rows = new ArrayList<>();
         for (ShopSearchResultVo s : shops) {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -152,9 +157,19 @@ public class SpotWaveAiDataProviderImpl implements SpotWaveAiDataProvider {
                 .build());
         List<VoucherSubscribeStatusVo> subscriptions = autoIssueVoucherService.listUserSubscriptions(userId);
         data.put("authenticated", true);
-        data.put("userId", userId);
-        data.put("orders", orders == null ? List.of() : orders);
-        data.put("subscriptions", subscriptions == null ? List.of() : subscriptions);
+        // Only pass public voucher references and status to the external model.
+        // Never serialize raw order records, user identifiers or payment details.
+        data.put("orders", orders == null ? List.of() : orders.stream()
+                .filter(order -> order != null && userId.equals(order.getUserId()) && order.getVoucherId() != null)
+                .map(order -> Map.of("voucherId", order.getVoucherId(),
+                        "statusDesc", order.getStatusDesc() == null ? "未知状态" : order.getStatusDesc()))
+                .toList());
+        data.put("subscriptions", subscriptions == null ? List.of() : subscriptions.stream()
+                .filter(sub -> sub != null && userId.equals(sub.getUserId())
+                        && Boolean.TRUE.equals(sub.getSubscribed()) && sub.getVoucherId() != null)
+                .map(sub -> Map.of("voucherId", sub.getVoucherId(),
+                        "statusDesc", sub.getStatusDesc() == null ? "已订阅" : sub.getStatusDesc()))
+                .toList());
         return data;
     }
 

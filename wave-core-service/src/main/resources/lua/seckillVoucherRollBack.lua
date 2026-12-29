@@ -42,20 +42,36 @@ if operateType == 4 then
     end
     redis.call('SREM', userSetKey, userId)
 elseif operateType == 3 then
-    -- Invalidate stock cache so next load syncs cleanly from DB, and remove one-per-user lock
-    redis.call('DEL', stockKey)
-    afterQty = -1
+    -- Idempotent rollback: restore stock atomically instead of DEL stockKey (prevents in-flight oversale storm)
+    if redis.call('HEXISTS', traceHashKey, hashField) == 1 then
+        return {1, beforeQty, beforeQty, nowSec}
+    end
+    if stockRaw then
+        afterQty = redis.call('INCRBY', stockKey, 1)
+    end
     redis.call('SREM', userSetKey, userId)
 else
-    -- ROLLBACK_STOCK_ONLY (operateType == 2): invalidate stock cache only
-    redis.call('DEL', stockKey)
-    afterQty = -1
+    -- ROLLBACK_STOCK_ONLY (operateType == 2): idempotent atomic stock restore without evicting user guard
+    if redis.call('HEXISTS', traceHashKey, hashField) == 1 then
+        return {1, beforeQty, beforeQty, nowSec}
+    end
+    if stockRaw then
+        afterQty = redis.call('INCRBY', stockKey, 1)
+    end
 end
 
-local traceJson = string.format(
-    '{"orderId":"%s","userId":"%s","voucherId":"%s","traceId":"%s","beforeQty":%d,"changeQty":1,"afterQty":%d,"logType":%d,"operateType":%d,"ts":%d}',
-    orderId, userId, voucherId, traceId, beforeQty, afterQty, logType, operateType, nowSec
-)
+local traceJson = cjson.encode({
+    orderId = tostring(orderId),
+    userId = tostring(userId),
+    voucherId = tostring(voucherId),
+    traceId = tostring(traceId),
+    beforeQty = beforeQty,
+    changeQty = 1,
+    afterQty = afterQty,
+    logType = logType,
+    operateType = operateType,
+    ts = nowSec
+})
 redis.call('HSET', traceHashKey, hashField, traceJson)
 redis.call('EXPIRE', traceHashKey, traceTtl)
 

@@ -16,4 +16,6 @@ public class OrderTimeoutProperties {
     private long timeoutMinutes = 15L;
     private String paymentCallbackSecret = "spotwave-pay-hmac-secret-2026";
     private long maxCallbackSkewSeconds = 300L;
+    private boolean simulatePayEnabled = true;
+    private boolean strictSecretValidation = false;
 }

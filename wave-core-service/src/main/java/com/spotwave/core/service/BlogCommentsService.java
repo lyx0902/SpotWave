@@ -7,10 +7,14 @@ import com.spotwave.core.entity.Blog;
 import com.spotwave.core.entity.BlogComments;
 import com.spotwave.core.entity.User;
 import com.spotwave.core.mapper.BlogCommentsMapper;
+import com.spotwave.core.search.SearchSyncProducer;
 import com.spotwave.parameter.dto.BlogCommentCreateDto;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -28,6 +32,12 @@ public class BlogCommentsService extends ServiceImpl<BlogCommentsMapper, BlogCom
 
     private final BlogService blogService;
     private final UserService userService;
+    private SearchSyncProducer searchSyncProducer;
+
+    @Autowired(required = false)
+    public void setSearchSyncProducer(SearchSyncProducer searchSyncProducer) {
+        this.searchSyncProducer = searchSyncProducer;
+    }
 
     @Transactional(rollbackFor = Exception.class)
     public BlogComments postComment(Long userId, BlogCommentCreateDto dto) {
@@ -51,6 +61,20 @@ public class BlogCommentsService extends ServiceImpl<BlogCommentsMapper, BlogCom
                 .setSql("comments = comments + 1")
                 .eq(Blog::getId, dto.getBlogId())
                 .update();
+
+        Long targetBlogId = dto.getBlogId();
+        if (searchSyncProducer != null) {
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        searchSyncProducer.emitUpsert("BLOG", targetBlogId);
+                    }
+                });
+            } else {
+                searchSyncProducer.emitUpsert("BLOG", targetBlogId);
+            }
+        }
 
         User author = userService.getById(userId);
         if (author != null) {

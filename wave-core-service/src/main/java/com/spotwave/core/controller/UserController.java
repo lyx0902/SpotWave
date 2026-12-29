@@ -3,6 +3,7 @@ package com.spotwave.core.controller;
 import com.spotwave.common.constant.WaveConstants;
 import com.spotwave.common.result.ApiResult;
 import com.spotwave.core.context.UserHolder;
+import com.spotwave.core.entity.UserInfo;
 import com.spotwave.core.service.UserInfoService;
 import com.spotwave.core.service.UserService;
 import com.spotwave.parameter.dto.LoginFormDto;
@@ -11,6 +12,10 @@ import com.spotwave.parameter.dto.UserDto;
 import com.spotwave.parameter.dto.UserInfoUpdateDto;
 import com.spotwave.parameter.vo.LoginVo;
 import com.spotwave.parameter.vo.UserProfileVo;
+import com.spotwave.redis.ratelimit.annotation.WaveRateLimit;
+import com.spotwave.redis.ratelimit.aspect.WaveRateLimitAspect;
+import com.spotwave.redis.ratelimit.enums.RateLimitAlgorithm;
+import com.spotwave.redis.ratelimit.enums.RateLimitDimension;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -25,6 +30,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 @Tag(name = "用户认证与签到统计")
 @RestController
 @RequestMapping("/user")
@@ -35,12 +43,16 @@ public class UserController {
     private final UserInfoService userInfoService;
 
     @Operation(summary = "发送短信验证码")
+    @WaveRateLimit(scene = "sms_code", dimension = RateLimitDimension.IP,
+            algorithm = RateLimitAlgorithm.SLIDING_WINDOW, limit = 5, windowSeconds = 60, message = "验证码请求过于频繁，请稍后再试")
     @PostMapping("/code")
     public ApiResult<String> sendCode(@RequestParam("phone") String phone) {
         return ApiResult.ok(userService.sendCode(phone));
     }
 
     @Operation(summary = "短信或密码登录")
+    @WaveRateLimit(scene = "user_login", dimension = RateLimitDimension.IP,
+            algorithm = RateLimitAlgorithm.SLIDING_WINDOW, limit = 20, windowSeconds = 60, message = "登录尝试过于频繁，请稍后再试")
     @PostMapping("/login")
     public ApiResult<LoginVo> login(@Valid @RequestBody LoginFormDto loginForm) {
         return ApiResult.ok(userService.login(loginForm));
@@ -56,6 +68,10 @@ public class UserController {
     @PostMapping("/logout")
     public ApiResult<Void> logout(HttpServletRequest request) {
         userService.logout(request.getHeader(WaveConstants.AUTHORIZATION_HEADER));
+        var session = request.getSession(false);
+        if (session != null) {
+            session.invalidate();
+        }
         return ApiResult.ok();
     }
 
@@ -84,10 +100,18 @@ public class UserController {
         return ApiResult.ok(userService.getUserProfile(userId));
     }
 
-    @Operation(summary = "获取指定用户详情与会员等级")
+    @Operation(summary = "获取指定用户公开详情与会员等级(只读)")
     @GetMapping("/info/{id}")
-    public ApiResult<Object> queryUserInfo(@PathVariable("id") Long userId) {
-        return ApiResult.ok(userInfoService.getOrCreateInfo(userId));
+    public ApiResult<Map<String, Object>> queryUserInfo(@PathVariable("id") Long userId) {
+        UserInfo info = userInfoService.getExistingInfo(userId);
+        Map<String, Object> publicInfo = new LinkedHashMap<>();
+        publicInfo.put("userId", info.getUserId());
+        publicInfo.put("city", info.getCity());
+        publicInfo.put("introduce", info.getIntroduce());
+        publicInfo.put("fans", info.getFans());
+        publicInfo.put("followee", info.getFollowee());
+        publicInfo.put("level", info.getLevel());
+        return ApiResult.ok(publicInfo);
     }
 
     @Operation(summary = "每日签到并返回当月连续签到天数")
@@ -103,13 +127,14 @@ public class UserController {
     }
 
     @Operation(summary = "记录UV访问并返回当日UV(HyperLogLog)")
+    @WaveRateLimit(scene = "daily_uv", dimension = RateLimitDimension.IP,
+            algorithm = RateLimitAlgorithm.SLIDING_WINDOW, limit = 60, windowSeconds = 60)
     @PostMapping("/uv")
-    public ApiResult<Long> recordUv(@RequestParam(value = "visitorKey", required = false) String visitorKey,
-                                    @RequestParam(value = "date", required = false) String date,
+    public ApiResult<Long> recordUv(@RequestParam(value = "date", required = false) String date,
                                     HttpServletRequest request) {
-        String key = (visitorKey != null && !visitorKey.isBlank())
-                ? visitorKey
-                : (UserHolder.getUserId() != null ? String.valueOf(UserHolder.getUserId()) : request.getRemoteAddr());
+        String key = UserHolder.getUserId() != null
+                ? "u:" + UserHolder.getUserId()
+                : "ip:" + WaveRateLimitAspect.resolveClientIp(request);
         return ApiResult.ok(userService.recordDailyUv(key, date));
     }
 

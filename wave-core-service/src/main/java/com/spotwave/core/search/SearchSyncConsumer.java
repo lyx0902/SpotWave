@@ -59,18 +59,19 @@ public class SearchSyncConsumer extends AbstractConsumerHandler<SearchSyncMessag
             return;
         }
         SearchSyncMessage body = message.getBody();
+        boolean ok = true;
         if ("SHOP".equalsIgnoreCase(body.getEntityType())) {
-            if ("DELETE".equalsIgnoreCase(body.getAction())) {
-                searchService.deleteShopDoc(body.getEntityId());
-            } else {
-                searchService.syncShopById(body.getEntityId());
-            }
+            ok = "DELETE".equalsIgnoreCase(body.getAction())
+                    ? searchService.deleteShopDoc(body.getEntityId())
+                    : searchService.syncShopById(body.getEntityId());
         } else if ("BLOG".equalsIgnoreCase(body.getEntityType())) {
-            if ("DELETE".equalsIgnoreCase(body.getAction())) {
-                searchService.deleteBlogDoc(body.getEntityId());
-            } else {
-                searchService.syncBlogById(body.getEntityId());
-            }
+            ok = "DELETE".equalsIgnoreCase(body.getAction())
+                    ? searchService.deleteBlogDoc(body.getEntityId())
+                    : searchService.syncBlogById(body.getEntityId());
+        }
+        if (!ok) {
+            throw new IllegalStateException("Elasticsearch incremental sync failed for "
+                    + body.getEntityType() + "#" + body.getEntityId() + " action=" + body.getAction());
         }
     }
 }

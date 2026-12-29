@@ -49,6 +49,11 @@ mybatis-plus:
     map-underscore-to-camel-case: true
 
 spotwave:
+  auth:
+    dev-return-sms-code: ${SPOTWAVE_DEV_RETURN_SMS_CODE:false}
+    sms-cooldown-seconds: 60
+  test-endpoints:
+    enabled: ${SPOTWAVE_TEST_ENDPOINTS_ENABLED:true}
   observability:
     enabled: true
   benchmark:
@@ -58,11 +63,14 @@ spotwave:
     timeout-minutes: 15
     payment-callback-secret: ${SPOTWAVE_PAY_CALLBACK_SECRET:spotwave-pay-hmac-secret-2026}
     max-callback-skew-seconds: 300
+    simulate-pay-enabled: ${SPOTWAVE_SIMULATE_PAY_ENABLED:true}
+    strict-secret-validation: ${SPOTWAVE_PAY_STRICT_SECRET:false}
   canal-sync:
     enabled: true
     topic: spotwave-canal-binlog
     openresty-evict-enabled: ${SPOTWAVE_EDGE_EVICT:false}
     openresty-evict-url: http://127.0.0.1:8080/internal/cache/evict
+    openresty-evict-token: ${SPOTWAVE_EDGE_EVICT_TOKEN:spotwave-internal-evict-2026}
   search:
     es:
       enabled: ${SPOTWAVE_ES_ENABLED:true}
@@ -81,7 +89,8 @@ spotwave:
     memory-ttl-minutes: 120
     user-rate-limit-per-minute: 20
     rag-top-k: 4
-    timeout-seconds: 20
+    timeout-seconds: ${SPOTWAVE_AI_TIMEOUT_SECONDS:20}
+    total-timeout-seconds: ${SPOTWAVE_AI_TOTAL_TIMEOUT_SECONDS:50}
   upload:
     base-dir: ${SPOTWAVE_UPLOAD_DIR:./uploads}
     url-prefix: /uploads

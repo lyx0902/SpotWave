@@ -17,9 +17,12 @@ public final class SearchQueryDslBuilder {
     private SearchQueryDslBuilder() {
     }
 
+    private static final int MAX_RESULT_WINDOW = 10_000;
+
     public static String buildShopSearchDsl(HybridSearchDto dto) {
-        int pageNum = dto.getPageNum() == null || dto.getPageNum() < 1 ? 1 : dto.getPageNum();
         int pageSize = dto.getPageSize() == null || dto.getPageSize() < 1 ? 10 : Math.min(dto.getPageSize(), 50);
+        int pageNum = dto.getPageNum() == null || dto.getPageNum() < 1 ? 1 : dto.getPageNum();
+        int from = Math.min((pageNum - 1) * pageSize, MAX_RESULT_WINDOW - pageSize);
 
         List<Map<String, Object>> must = new ArrayList<>();
         if (dto.getKeyword() != null && !dto.getKeyword().isBlank()) {
@@ -83,8 +86,8 @@ public final class SearchQueryDslBuilder {
                 "field_value_factor", Map.of(
                         "field", "sold",
                         "factor", 1.0,
-                        "modifier", "log1p",
-                        "missing", 1
+                        "modifier", "log2p",
+                        "missing", 0
                 ),
                 "weight", 1.2
         ));
@@ -96,15 +99,16 @@ public final class SearchQueryDslBuilder {
         functionScore.put("boost_mode", "multiply");
 
         Map<String, Object> root = new LinkedHashMap<>();
-        root.put("from", (pageNum - 1) * pageSize);
+        root.put("from", from);
         root.put("size", pageSize);
         root.put("query", Map.of("function_score", functionScore));
         return JSON.toJSONString(root);
     }
 
     public static String buildBlogSearchDsl(HybridSearchDto dto) {
-        int pageNum = dto.getPageNum() == null || dto.getPageNum() < 1 ? 1 : dto.getPageNum();
         int pageSize = dto.getPageSize() == null || dto.getPageSize() < 1 ? 10 : Math.min(dto.getPageSize(), 50);
+        int pageNum = dto.getPageNum() == null || dto.getPageNum() < 1 ? 1 : dto.getPageNum();
+        int from = Math.min((pageNum - 1) * pageSize, MAX_RESULT_WINDOW - pageSize);
 
         List<Map<String, Object>> must = new ArrayList<>();
         if (dto.getKeyword() != null && !dto.getKeyword().isBlank()) {
@@ -145,8 +149,8 @@ public final class SearchQueryDslBuilder {
                 "field_value_factor", Map.of(
                         "field", "liked",
                         "factor", 1.0,
-                        "modifier", "log1p",
-                        "missing", 1
+                        "modifier", "log2p",
+                        "missing", 0
                 ),
                 "weight", 1.5
         ));
@@ -158,7 +162,7 @@ public final class SearchQueryDslBuilder {
         functionScore.put("boost_mode", "multiply");
 
         Map<String, Object> root = new LinkedHashMap<>();
-        root.put("from", (pageNum - 1) * pageSize);
+        root.put("from", from);
         root.put("size", pageSize);
         root.put("query", Map.of("function_score", functionScore));
         return JSON.toJSONString(root);

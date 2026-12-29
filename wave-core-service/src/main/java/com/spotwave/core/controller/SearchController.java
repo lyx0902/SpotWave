@@ -2,6 +2,7 @@ package com.spotwave.core.controller;
 
 import com.spotwave.common.result.ApiResult;
 import com.spotwave.core.search.SpotWaveSearchService;
+import com.spotwave.core.security.RequireRole;
 import com.spotwave.parameter.dto.HybridSearchDto;
 import com.spotwave.parameter.vo.BlogSearchResultVo;
 import com.spotwave.parameter.vo.ShopSearchResultVo;
@@ -37,6 +38,7 @@ public class SearchController {
     }
 
     @Operation(summary = "管理端：全量重建 Elasticsearch 商户与探店索引")
+    @RequireRole({"ADMIN"})
     @PostMapping("/admin/rebuild")
     public ApiResult<Map<String, Object>> rebuildIndices() {
         return ApiResult.ok(searchService.rebuildAllIndices());

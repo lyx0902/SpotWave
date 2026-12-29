@@ -219,6 +219,7 @@ class SeckillConsistencyAndOpsTest {
         when(redisCache.zScore(any(), eq("1001"))).thenReturn(1000.0);
         when(redisCache.hEntries(any())).thenReturn(Map.of("status", String.valueOf(SubscribeStatus.SUBSCRIBED.getCode())));
         when(redisCache.zRange(any(), anyLong(), anyLong())).thenReturn(Set.of("1001"));
+        when(redisCache.zRemove(any(), eq("1001"))).thenReturn(1L);
 
         AutoIssueVoucherService autoIssueService = new AutoIssueVoucherService(
                 redisCache, voucherMapper, svMapper, shopMapper, delayProvider

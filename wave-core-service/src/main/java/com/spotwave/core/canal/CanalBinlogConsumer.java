@@ -14,9 +14,12 @@ import com.spotwave.core.service.ShopService;
 import com.spotwave.redis.core.RedisCache;
 import com.spotwave.redis.core.RedisKeyBuild;
 import com.spotwave.redis.core.RedisKeyManage;
+import com.spotwave.redisson.bloom.core.BloomFilterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.geo.Point;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.stereotype.Component;
@@ -26,7 +29,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Consumes Canal MySQL Binlog events from Kafka to asynchronously invalidate and rebuild
@@ -37,6 +42,9 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class CanalBinlogConsumer {
 
+    private static final Set<String> DML_TYPES = Set.of("INSERT", "UPDATE", "DELETE");
+    private static final Set<String> VOLATILE_STOCK_ONLY_COLUMNS = Set.of("stock", "update_time");
+
     private final CanalSyncProperties properties;
     private final ShopService shopService;
     private final ShopMapper shopMapper;
@@ -46,6 +54,12 @@ public class CanalBinlogConsumer {
     private final SeckillVoucherLocalCache seckillVoucherLocalCache;
     private final CacheInvalidateProducer cacheInvalidateProducer;
     private final RedisCache redisCache;
+    private BloomFilterRegistry bloomFilterRegistry;
+
+    @Autowired(required = false)
+    public void setBloomFilterRegistry(BloomFilterRegistry bloomFilterRegistry) {
+        this.bloomFilterRegistry = bloomFilterRegistry;
+    }
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(2))
@@ -61,8 +75,23 @@ public class CanalBinlogConsumer {
     public void onBinlogRecord(ConsumerRecord<String, String> record, Acknowledgment acknowledgment) {
         if (!properties.isEnabled()) throw new IllegalStateException("Canal sync disabled");
         CanalBinlogMessage message = JSON.parseObject(record.value(), CanalBinlogMessage.class);
-        if (message == null || message.getTable() == null || message.getType() == null) {
+        if (message == null) {
             throw new IllegalArgumentException("Incomplete Canal record");
+        }
+        // Gracefully ignore benign DDL or non-DML events before validating table/data (prevents false DLQ alerts)
+        if (Boolean.TRUE.equals(message.getIsDdl())) {
+            log.debug("Ignored benign Canal DDL event: table={}, type={}", message.getTable(), message.getType());
+            acknowledgment.acknowledge();
+            return;
+        }
+        String opType = message.getType() == null ? "" : message.getType().toUpperCase();
+        if (!DML_TYPES.contains(opType)) {
+            log.debug("Ignored non-DML Canal event: table={}, type={}", message.getTable(), message.getType());
+            acknowledgment.acknowledge();
+            return;
+        }
+        if (message.getTable() == null) {
+            throw new IllegalArgumentException("Incomplete Canal DML record missing table");
         }
         processBinlogMessage(message);
         acknowledgment.acknowledge();
@@ -74,6 +103,9 @@ public class CanalBinlogConsumer {
         }
         String table = msg.getTable();
         String opType = msg.getType() == null ? "" : msg.getType().toUpperCase();
+        if (!DML_TYPES.contains(opType)) {
+            return 0;
+        }
         if (table == null || msg.getData() == null || msg.getData().isEmpty()) {
             throw new IllegalArgumentException("Missing Canal row data");
         }
@@ -89,10 +121,17 @@ public class CanalBinlogConsumer {
                 processed++;
             }
         } else if (table.matches("(?i)tb_seckill_voucher(_[0-9]+)?")) {
-            for (Map<String, String> row : msg.getData()) {
+            List<Map<String, String>> oldRows = msg.getOld();
+            for (int i = 0; i < msg.getData().size(); i++) {
+                Map<String, String> row = msg.getData().get(i);
                 Long voucherId = parseLong(row.get("voucher_id"));
                 if (voucherId == null) {
                     throw new IllegalArgumentException("Invalid Canal primary key for " + table);
+                }
+                // Skip cluster-wide metadata eviction storm when flash-sale DB deductions only change stock/update_time
+                if ("UPDATE".equals(opType) && isStockOnlyChange(oldRows, i)) {
+                    log.debug("Skipped Canal metadata broadcast for stock-only update on voucherId={}", voucherId);
+                    continue;
                 }
                 handleVoucherChange(voucherId, opType);
                 processed++;
@@ -110,12 +149,44 @@ public class CanalBinlogConsumer {
         return processed;
     }
 
+    private boolean isStockOnlyChange(List<Map<String, String>> oldRows, int index) {
+        if (oldRows == null || index >= oldRows.size()) {
+            return false;
+        }
+        Map<String, String> changedCols = oldRows.get(index);
+        if (changedCols == null || changedCols.isEmpty()) {
+            return false;
+        }
+        for (String col : changedCols.keySet()) {
+            if (!VOLATILE_STOCK_ONLY_COLUMNS.contains(col.toLowerCase())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void handleShopChange(Long shopId, String opType) {
         shopService.evictShopCache(shopId);
         // Replays may arrive after a delete/reinsert. Always use current state.
         Shop latest = shopMapper.selectById(shopId);
         if (latest != null) {
             shopService.writeShopCache(latest);
+            if (bloomFilterRegistry != null) {
+                bloomFilterRegistry.getOrCreate("shop").add(String.valueOf(shopId));
+            }
+            if (latest.getX() != null && latest.getY() != null) {
+                Point point = new Point(latest.getX(), latest.getY());
+                if (latest.getTypeId() != null) {
+                    redisCache.geoAdd(
+                            RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_GEO, latest.getTypeId()),
+                            point, String.valueOf(shopId)
+                    );
+                }
+                redisCache.geoAdd(
+                        RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_GEO, 0L),
+                        point, String.valueOf(shopId)
+                );
+            }
         }
         cacheInvalidateProducer.broadcastSync(null, shopId, "CANAL_SHOP_" + opType, 0L);
         evictOpenRestyShopEdgeCache(shopId);
@@ -141,12 +212,14 @@ public class CanalBinlogConsumer {
             return;
         }
         try {
-            HttpRequest req = HttpRequest.newBuilder()
+            HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(properties.getOpenrestyEvictUrl() + "?shopId=" + shopId))
                     .timeout(Duration.ofSeconds(2))
-                    .GET()
-                    .build();
-            int status = httpClient.send(req, HttpResponse.BodyHandlers.discarding()).statusCode();
+                    .POST(HttpRequest.BodyPublishers.noBody());
+            if (properties.getOpenrestyEvictToken() != null && !properties.getOpenrestyEvictToken().isBlank()) {
+                reqBuilder.header("X-Internal-Token", properties.getOpenrestyEvictToken());
+            }
+            int status = httpClient.send(reqBuilder.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
             if (status != 200) throw new IllegalStateException("OpenResty eviction HTTP " + status);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();

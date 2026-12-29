@@ -3,6 +3,7 @@ package com.spotwave.core.controller;
 import com.spotwave.common.result.ApiResult;
 import com.spotwave.core.context.UserHolder;
 import com.spotwave.core.entity.RollbackFailureLog;
+import com.spotwave.core.security.RequireRole;
 import com.spotwave.core.service.ReconciliationTaskService;
 import com.spotwave.core.service.RollbackAlertService;
 import com.spotwave.core.service.RollbackFailureLogService;
@@ -142,6 +143,7 @@ public class VoucherOrderController {
     }
 
     @Operation(summary = "手动触发一次全量或单券对账校验与自动补偿")
+    @RequireRole({"ADMIN"})
     @PostMapping("/reconcile/run")
     public ApiResult<ReconcileSummaryVo> triggerReconcile(
             @RequestParam(value = "voucherId", required = false) Long voucherId,
@@ -153,12 +155,14 @@ public class VoucherOrderController {
     }
 
     @Operation(summary = "查询待处理回滚失败审计记录")
+    @RequireRole({"ADMIN"})
     @GetMapping("/rollback-failures")
     public ApiResult<List<RollbackFailureLog>> pendingRollbackFailures() {
         return ApiResult.ok(rollbackFailureLogService.listPendingFailures());
     }
 
     @Operation(summary = "查看最近触发的回滚与对账告警事件")
+    @RequireRole({"ADMIN"})
     @GetMapping("/alerts")
     public ApiResult<List<String>> recentAlerts() {
         return ApiResult.ok(rollbackAlertService.getRecentAlerts());

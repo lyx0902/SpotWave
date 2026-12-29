@@ -2,6 +2,7 @@ package com.spotwave.core.service;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.spotwave.common.constant.LockConstants;
 import com.spotwave.common.constant.WaveConstants;
 import com.spotwave.common.enums.BaseCode;
 import com.spotwave.common.exception.BaseException;
@@ -16,11 +17,15 @@ import com.spotwave.parameter.vo.ScrollResultVo;
 import com.spotwave.redis.core.RedisCache;
 import com.spotwave.redis.core.RedisKeyBuild;
 import com.spotwave.redis.core.RedisKeyManage;
+import com.spotwave.redisson.common.enums.LockType;
+import com.spotwave.redisson.lock.core.ServiceLockTool;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -42,10 +47,16 @@ public class BlogService extends ServiceImpl<BlogMapper, Blog> {
     private final UserInfoService userInfoService;
     private final FollowService followService;
     private SearchSyncProducer searchSyncProducer;
+    private ServiceLockTool serviceLockTool;
 
     @Autowired(required = false)
     public void setSearchSyncProducer(SearchSyncProducer searchSyncProducer) {
         this.searchSyncProducer = searchSyncProducer;
+    }
+
+    @Autowired(required = false)
+    public void setServiceLockTool(ServiceLockTool serviceLockTool) {
+        this.serviceLockTool = serviceLockTool;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -63,16 +74,19 @@ public class BlogService extends ServiceImpl<BlogMapper, Blog> {
                 .build();
         save(blog);
 
+        Long blogId = blog.getId();
         List<Long> followers = followService.listFollowerIds(userId);
         double score = System.currentTimeMillis();
-        for (Long followerId : followers) {
-            RedisKeyBuild feedKey = RedisKeyBuild.createRedisKey(RedisKeyManage.FEED_INBOX, followerId);
-            redisCache.zAdd(feedKey, String.valueOf(blog.getId()), score);
-        }
-        if (searchSyncProducer != null) {
-            searchSyncProducer.emitUpsert("BLOG", blog.getId());
-        }
-        return blog.getId();
+        runAfterCommit(() -> {
+            for (Long followerId : followers) {
+                RedisKeyBuild feedKey = RedisKeyBuild.createRedisKey(RedisKeyManage.FEED_INBOX, followerId);
+                redisCache.zAdd(feedKey, String.valueOf(blogId), score);
+            }
+            if (searchSyncProducer != null) {
+                searchSyncProducer.emitUpsert("BLOG", blogId);
+            }
+        });
+        return blogId;
     }
 
     public Blog queryBlogById(Long id) {
@@ -108,6 +122,14 @@ public class BlogService extends ServiceImpl<BlogMapper, Blog> {
 
     @Transactional(rollbackFor = Exception.class)
     public boolean toggleLikeBlog(Long blogId, Long userId) {
+        if (serviceLockTool != null) {
+            return serviceLockTool.execute(LockType.REENTRANT, LockConstants.SHOP_CACHE_REBUILD,
+                    new String[]{"blog_like:" + blogId + ":" + userId}, () -> doToggleLikeBlog(blogId, userId));
+        }
+        return doToggleLikeBlog(blogId, userId);
+    }
+
+    private boolean doToggleLikeBlog(Long blogId, Long userId) {
         Blog blog = getById(blogId);
         if (blog == null) {
             throw new BaseException(BaseCode.BLOG_NOT_EXIST);
@@ -120,7 +142,13 @@ public class BlogService extends ServiceImpl<BlogMapper, Blog> {
                     .eq(Blog::getId, blogId)
                     .update();
             if (updated) {
-                redisCache.zAdd(likedKey, String.valueOf(userId), System.currentTimeMillis());
+                long ts = System.currentTimeMillis();
+                runAfterCommit(() -> {
+                    redisCache.zAdd(likedKey, String.valueOf(userId), ts);
+                    if (searchSyncProducer != null) {
+                        searchSyncProducer.emitUpsert("BLOG", blogId);
+                    }
+                });
             }
             return true;
         } else {
@@ -129,7 +157,12 @@ public class BlogService extends ServiceImpl<BlogMapper, Blog> {
                     .eq(Blog::getId, blogId)
                     .update();
             if (updated) {
-                redisCache.zRemove(likedKey, String.valueOf(userId));
+                runAfterCommit(() -> {
+                    redisCache.zRemove(likedKey, String.valueOf(userId));
+                    if (searchSyncProducer != null) {
+                        searchSyncProducer.emitUpsert("BLOG", blogId);
+                    }
+                });
             }
             return false;
         }
@@ -199,6 +232,10 @@ public class BlogService extends ServiceImpl<BlogMapper, Blog> {
                 nextOffset = 1;
             }
         }
+        // Accumulate previous offset when entire page falls on the same millisecond score (prevents infinite loop)
+        if (minTime == max) {
+            nextOffset = safeOffset + nextOffset;
+        }
 
         List<Blog> blogs = ids.isEmpty() ? Collections.emptyList() : listByIds(ids);
         Map<Long, Blog> blogMap = new HashMap<>();
@@ -236,6 +273,19 @@ public class BlogService extends ServiceImpl<BlogMapper, Blog> {
             blog.setIsLike(redisCache.zScore(likedKey, String.valueOf(currentUserId)) != null);
         } else {
             blog.setIsLike(Boolean.FALSE);
+        }
+    }
+
+    private void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
         }
     }
 }

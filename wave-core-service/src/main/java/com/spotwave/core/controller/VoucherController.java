@@ -4,6 +4,7 @@ import com.spotwave.common.result.ApiResult;
 import com.spotwave.core.context.UserHolder;
 import com.spotwave.core.entity.SeckillVoucher;
 import com.spotwave.core.entity.Voucher;
+import com.spotwave.core.security.RequireRole;
 import com.spotwave.core.service.AutoIssueVoucherService;
 import com.spotwave.core.service.SeckillVoucherService;
 import com.spotwave.core.service.ShopTopBuyerService;
@@ -46,24 +47,28 @@ public class VoucherController {
     private final ShopTopBuyerService shopTopBuyerService;
 
     @Operation(summary = "发布普通优惠券")
+    @RequireRole({"ADMIN", "MERCHANT"})
     @PostMapping
     public ApiResult<Long> addVoucher(@Valid @RequestBody VoucherAddDto dto) {
         return ApiResult.ok(voucherService.addRegularVoucher(dto));
     }
 
     @Operation(summary = "发布高并发秒杀优惠券(含预热与开抢前2分钟延迟提醒)")
+    @RequireRole({"ADMIN", "MERCHANT"})
     @PostMapping("/seckill")
     public ApiResult<Long> addSeckillVoucher(@Valid @RequestBody SeckillVoucherAddDto dto) {
         return ApiResult.ok(voucherService.addSeckillVoucher(dto));
     }
 
     @Operation(summary = "修改优惠券与秒杀配置(自动广播本地缓存失效)")
+    @RequireRole({"ADMIN", "MERCHANT"})
     @PutMapping
     public ApiResult<VoucherVo> updateVoucher(@Valid @RequestBody VoucherUpdateDto dto) {
         return ApiResult.ok(voucherService.updateVoucher(dto, UserHolder.getUserId()));
     }
 
     @Operation(summary = "调整秒杀券库存(增/减/重置，补库时自动唤醒到券订阅队列)")
+    @RequireRole({"ADMIN", "MERCHANT"})
     @PutMapping("/stock")
     public ApiResult<SeckillVoucher> updateStock(@Valid @RequestBody VoucherStockUpdateDto dto) {
         return ApiResult.ok(seckillVoucherService.updateStock(dto, UserHolder.getUserId()));
@@ -112,6 +117,7 @@ public class VoucherController {
     }
 
     @Operation(summary = "手动触发编排指定秒杀券的开抢前2分钟延迟预通知")
+    @RequireRole({"ADMIN", "MERCHANT"})
     @PostMapping("/reminder/{voucherId}")
     public ApiResult<SeckillReminderMessageDto> scheduleReminder(
             @PathVariable("voucherId") Long voucherId,

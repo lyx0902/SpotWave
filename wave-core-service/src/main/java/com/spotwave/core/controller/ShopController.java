@@ -2,6 +2,7 @@ package com.spotwave.core.controller;
 
 import com.spotwave.common.result.ApiResult;
 import com.spotwave.core.entity.Shop;
+import com.spotwave.core.security.RequireRole;
 import com.spotwave.core.service.ShopService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -32,12 +33,14 @@ public class ShopController {
     }
 
     @Operation(summary = "新增商户")
+    @RequireRole({"ADMIN", "MERCHANT"})
     @PostMapping
     public ApiResult<Long> saveShop(@RequestBody Shop shop) {
         return ApiResult.ok(shopService.saveShop(shop));
     }
 
     @Operation(summary = "更新商户并失效缓存")
+    @RequireRole({"ADMIN", "MERCHANT"})
     @PutMapping
     public ApiResult<Void> updateShop(@RequestBody Shop shop) {
         shopService.updateShop(shop);

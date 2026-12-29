@@ -20,6 +20,7 @@ import com.spotwave.redisson.lock.core.ServiceLockTool;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -50,6 +51,12 @@ public class ReconciliationTaskService {
     private final VoucherReconcileLogService reconcileLogService;
     private final RollbackAlertService alertService;
     private final ObjectProvider<ServiceLockTool> serviceLockToolProvider;
+    private RollbackFailureLogService rollbackFailureLogService;
+
+    @Autowired(required = false)
+    public void setRollbackFailureLogService(RollbackFailureLogService rollbackFailureLogService) {
+        this.rollbackFailureLogService = rollbackFailureLogService;
+    }
 
     @Scheduled(fixedDelayString = "${spotwave.ops.reconcile-fixed-delay-ms:60000}")
     public void scheduledReconcile() {
@@ -114,7 +121,16 @@ public class ReconciliationTaskService {
                 continue;
             }
             scanned++;
-            JSONObject trace = JSON.parseObject(String.valueOf(entry.getValue()));
+            JSONObject trace;
+            try {
+                trace = JSON.parseObject(String.valueOf(entry.getValue()));
+            } catch (Exception parseEx) {
+                manualRequired++;
+                log.warn("Corrupted traceLog JSON skipped during reconciliation: voucherId={}, field={}: {}",
+                        voucherId, field, parseEx.getMessage());
+                details.add("Corrupted trace JSON skipped for voucherId=" + voucherId + ", field=" + field);
+                continue;
+            }
             if (trace == null) {
                 continue;
             }
@@ -151,14 +167,21 @@ public class ReconciliationTaskService {
                     continue;
                 }
                 // Discrepancy Type A: One-sided Redis deduction (missing DB order & no rollback trace)
+                boolean userHasOtherActive = voucherOrderService.hasActiveOrder(userId, voucherId);
+                SeckillOrderOperate operate = userHasOtherActive
+                        ? SeckillOrderOperate.ROLLBACK_STOCK_ONLY
+                        : SeckillOrderOperate.ROLLBACK_STOCK_AND_USER;
                 alertService.notifyReconcileDiscrepancy(voucherId, orderId,
-                        "One-sided Redis deduction detected without DB order; executing auto rollback compensation");
+                        "One-sided Redis deduction detected without DB order; executing auto rollback compensation (" + operate + ")");
                 boolean ok = voucherOrderService.rollbackFailedSeckillOrder(
                         orderId, userId, voucherId, traceId,
-                        SeckillOrderOperate.ROLLBACK_STOCK_AND_USER,
+                        operate,
                         "Reconciliation auto-compensation for missing DB order"
                 );
                 if (ok) {
+                    if (rollbackFailureLogService != null) {
+                        rollbackFailureLogService.markCompensatedByOrderId(orderId);
+                    }
                     compensated++;
                     details.add("orderId=" + orderId + " compensated missing DB order via Redis rollback");
                 } else {
@@ -178,6 +201,9 @@ public class ReconciliationTaskService {
                 );
                 if (ok) {
                     markOrderStatus(dbOrder, ReconciliationStatus.COMPENSATED);
+                    if (rollbackFailureLogService != null) {
+                        rollbackFailureLogService.markCompensatedByOrderId(orderId);
+                    }
                     // rollbackFailedSeckillOrder already recorded the Lua result once.
                     compensated++;
                     details.add("orderId=" + orderId + " compensated unrestored cancellation");
@@ -186,6 +212,16 @@ public class ReconciliationTaskService {
                     manualRequired++;
                     details.add("orderId=" + orderId + " cancel restore failed, manual intervention required");
                 }
+            } else if ((OrderStatus.UNPAID.getCode().equals(dbOrder.getStatus())
+                    || OrderStatus.PAID.getCode().equals(dbOrder.getStatus())
+                    || OrderStatus.VERIFIED.getCode().equals(dbOrder.getStatus()))
+                    && (hasRollbackTrace || hasCancelTrace)) {
+                // Discrepancy Type C: Active DB order exists alongside a Redis rollback/cancel trace (split-brain)
+                alertService.notifyReconcileDiscrepancy(voucherId, orderId,
+                        "Split-brain detected: active DB order exists alongside Redis rollback/cancel trace");
+                markOrderStatus(dbOrder, ReconciliationStatus.DISCREPANCY_DETECTED);
+                manualRequired++;
+                details.add("orderId=" + orderId + " active DB order conflicts with Redis rollback/cancel trace");
             } else {
                 // Matched state: advance PENDING order & reconcile logs to MATCHED
                 if (ReconciliationStatus.PENDING.getCode().equals(dbOrder.getReconciliationStatus())) {

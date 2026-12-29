@@ -57,11 +57,26 @@ end
 
 local afterQty = redis.call('INCRBY', stockKey, -1)
 redis.call('SADD', userSetKey, userId)
+local userSetTtl = traceTtl
+if endSec > nowSec then
+    local windowPlusBuffer = (endSec - nowSec) + 86400
+    if windowPlusBuffer > userSetTtl then
+        userSetTtl = windowPlusBuffer
+    end
+end
+redis.call('EXPIRE', userSetKey, userSetTtl)
 
-local traceJson = string.format(
-    '{"orderId":"%s","userId":"%s","voucherId":"%s","traceId":"%s","beforeQty":%d,"changeQty":-1,"afterQty":%d,"logType":1,"ts":%d}',
-    orderId, userId, voucherId, traceId, beforeQty, afterQty, nowSec
-)
+local traceJson = cjson.encode({
+    orderId = tostring(orderId),
+    userId = tostring(userId),
+    voucherId = tostring(voucherId),
+    traceId = tostring(traceId),
+    beforeQty = beforeQty,
+    changeQty = -1,
+    afterQty = afterQty,
+    logType = 1,
+    ts = nowSec
+})
 redis.call('HSET', traceHashKey, orderId, traceJson)
 redis.call('EXPIRE', traceHashKey, traceTtl)
 

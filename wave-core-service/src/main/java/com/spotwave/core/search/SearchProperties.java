@@ -18,4 +18,7 @@ public class SearchProperties {
     private String blogIndex = "spotwave_blog";
     private String syncTopic = "spotwave-search-sync";
     private int timeoutSeconds = 5;
+    private String username = "";
+    private String password = "";
+    private String apiKey = "";
 }
