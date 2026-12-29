@@ -30,6 +30,7 @@ public class AiToolRegistry {
                         "按关键词、人均价格上限与地理坐标检索附近高评分 SpotWave 本地商户",
                         Map.of(
                                 "keyword", Map.of("type", "string", "description", "商户或品类关键词，如 咖啡、拉面、炙烤、茶馆"),
+                                "typeId", Map.of("type", "integer", "description", "可选，商户分类 ID（如 1 美食、2 咖啡茶饮）"),
                                 "maxAvgPriceYuan", Map.of("type", "number", "description", "人均消费上限（元），例如 150"),
                                 "x", Map.of("type", "number", "description", "用户经度"),
                                 "y", Map.of("type", "number", "description", "用户纬度"),
@@ -46,7 +47,7 @@ public class AiToolRegistry {
                 ),
                 functionSchema(
                         TOOL_USER_ORDERS_SUBS,
-                        "查询当前登录用户的个人优惠券订单列表、订单状态及售罄到券提醒订阅状态",
+                        "只读实时查询当前登录用户的优惠券订单状态及有效的售罄到券提醒订阅。订单和订阅随时可能变更，每次涉及个人订单或订阅的提问与追问都必须实际调用本工具获取最新状态，严禁仅凭历史对话回答或修改订阅",
                         Map.of()
                 )
         );
@@ -57,40 +58,49 @@ public class AiToolRegistry {
         if (dataProvider == null) {
             return JSON.toJSONString(Map.of("error", "SpotWave data provider not available"));
         }
-        JSONObject args = (argumentsJson == null || argumentsJson.isBlank())
-                ? new JSONObject()
-                : JSON.parseObject(argumentsJson);
+        JSONObject args;
+        try {
+            args = (argumentsJson == null || argumentsJson.isBlank())
+                    ? new JSONObject()
+                    : JSON.parseObject(argumentsJson);
+        } catch (Exception ex) {
+            return JSON.toJSONString(Map.of("error", "Invalid tool arguments JSON: " + ex.getMessage()));
+        }
         if (args == null) {
             args = new JSONObject();
         }
 
-        return switch (toolName) {
-            case TOOL_NEARBY_SHOPS -> {
-                String kw = args.getString("keyword");
-                Long typeId = args.getLong("typeId");
-                Double maxYuan = args.getDouble("maxAvgPriceYuan");
-                Long maxFen = maxYuan == null ? null : Math.round(maxYuan * 100);
-                Double x = args.getDouble("x") != null ? args.getDouble("x") : defaultX;
-                Double y = args.getDouble("y") != null ? args.getDouble("y") : defaultY;
-                int limit = args.getIntValue("limit", 5);
-                List<Map<String, Object>> shops = dataProvider.searchNearbyTopShops(kw, typeId, maxFen, x, y, limit);
-                yield JSON.toJSONString(shops);
-            }
-            case TOOL_SECKILL_VOUCHERS -> {
-                Long shopId = args.getLong("shopId");
-                Double maxPayYuan = args.getDouble("maxPayYuan");
-                Long maxPayFen = maxPayYuan == null ? null : Math.round(maxPayYuan * 100);
-                List<Map<String, Object>> vouchers = dataProvider.queryAvailableSeckillVouchers(shopId, maxPayFen, memberLevel);
-                yield JSON.toJSONString(vouchers);
-            }
-            case TOOL_USER_ORDERS_SUBS -> {
-                if (currentUserId == null) {
-                    yield JSON.toJSONString(Map.of("authenticated", false, "message", "请先登录后查询个人订单与到券订阅"));
+        try {
+            return switch (toolName) {
+                case TOOL_NEARBY_SHOPS -> {
+                    String kw = args.getString("keyword");
+                    Long typeId = args.getLong("typeId");
+                    Double maxYuan = args.getDouble("maxAvgPriceYuan");
+                    Long maxFen = maxYuan == null ? null : Math.round(maxYuan * 100);
+                    Double x = args.getDouble("x") != null ? args.getDouble("x") : defaultX;
+                    Double y = args.getDouble("y") != null ? args.getDouble("y") : defaultY;
+                    int limit = args.getIntValue("limit", 5);
+                    List<Map<String, Object>> shops = dataProvider.searchNearbyTopShops(kw, typeId, maxFen, x, y, limit);
+                    yield JSON.toJSONString(shops);
                 }
-                yield JSON.toJSONString(dataProvider.queryUserOrdersAndSubscriptions(currentUserId));
-            }
-            default -> JSON.toJSONString(Map.of("error", "Unsupported tool: " + toolName));
-        };
+                case TOOL_SECKILL_VOUCHERS -> {
+                    Long shopId = args.getLong("shopId");
+                    Double maxPayYuan = args.getDouble("maxPayYuan");
+                    Long maxPayFen = maxPayYuan == null ? null : Math.round(maxPayYuan * 100);
+                    List<Map<String, Object>> vouchers = dataProvider.queryAvailableSeckillVouchers(shopId, maxPayFen, memberLevel);
+                    yield JSON.toJSONString(vouchers);
+                }
+                case TOOL_USER_ORDERS_SUBS -> {
+                    if (currentUserId == null || currentUserId <= 0) {
+                        yield JSON.toJSONString(Map.of("authenticated", false, "message", "请先登录后查询个人订单与到券订阅"));
+                    }
+                    yield JSON.toJSONString(dataProvider.queryUserOrdersAndSubscriptions(currentUserId));
+                }
+                default -> JSON.toJSONString(Map.of("error", "Unsupported tool: " + toolName));
+            };
+        } catch (Exception ex) {
+            return JSON.toJSONString(Map.of("error", "Tool execution failed: " + ex.getMessage()));
+        }
     }
 
     private Map<String, Object> functionSchema(String name, String description, Map<String, Object> properties) {

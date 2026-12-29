@@ -11,6 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,7 +26,9 @@ import java.util.regex.Pattern;
 @Slf4j
 public class BlogRagService {
 
-    private static final Pattern BUDGET_PATTERN = Pattern.compile("(?:人均|预算|低于|以内|不超过)\\s*(\\d{2,4})|(\\d{2,4})\\s*(?:元|块)?(?:以内|以下)");
+    private static final Pattern BUDGET_PATTERN = Pattern.compile(
+            "(?:人均|预算|低于|以内|不超过)\\s*(\\d{2,4}+)(?!\\d|\\s*(?:元|块)?\\s*(?:以上|起步|超过|起|左右))|(?<!\\d)(\\d{2,4}+)\\s*(?:元|块)?\\s*(?:以内|以下|封顶)"
+    );
 
     private final OpenAiCompatibleLlmClient llmClient;
     private final SpotWaveAiDataProvider dataProvider;
@@ -41,26 +44,41 @@ public class BlogRagService {
     }
 
     public int reindexAllQualityBlogs() {
+        return reindexAllQualityBlogs(null);
+    }
+
+    private synchronized int reindexAllQualityBlogs(Long deadline) {
         if (dataProvider == null) {
             return 0;
         }
         List<BlogVectorDocument> docs = dataProvider.loadQualityBlogsForRag();
+        RedisKeyBuild ragKey = RedisKeyBuild.createRedisKey(RedisKeyManage.AI_RAG_BLOG_VECTORS);
         if (docs == null || docs.isEmpty()) {
+            vectorStore.clear();
+            if (redisCache != null) {
+                redisCache.delete(ragKey);
+            }
             return 0;
         }
-        RedisKeyBuild ragKey = RedisKeyBuild.createRedisKey(RedisKeyManage.AI_RAG_BLOG_VECTORS);
-        int indexed = 0;
+        Map<Long, BlogVectorDocument> fresh = new LinkedHashMap<>();
         for (BlogVectorDocument doc : docs) {
+            if (doc == null || doc.getBlogId() == null) {
+                continue;
+            }
             String corpus = buildCorpus(doc);
-            doc.setEmbedding(llmClient.embed(corpus));
-            vectorStore.put(doc.getBlogId(), doc);
-            if (redisCache != null) {
+            doc.setEmbedding(deadline == null ? llmClient.embed(corpus) : llmClient.embed(corpus, deadline));
+            fresh.put(doc.getBlogId(), doc);
+        }
+        vectorStore.keySet().retainAll(fresh.keySet());
+        vectorStore.putAll(fresh);
+        if (redisCache != null) {
+            redisCache.delete(ragKey);
+            for (BlogVectorDocument doc : fresh.values()) {
                 redisCache.hPut(ragKey, String.valueOf(doc.getBlogId()), JSON.toJSONString(doc));
             }
-            indexed++;
         }
-        log.info("SpotWave BlogRagService indexed {} discovery blogs into vector store", indexed);
-        return indexed;
+        log.info("SpotWave BlogRagService indexed {} discovery blogs into vector store", fresh.size());
+        return fresh.size();
     }
 
     public void indexSingleDocument(BlogVectorDocument doc) {
@@ -76,14 +94,19 @@ public class BlogRagService {
     }
 
     public List<BlogVectorDocument> searchSemantic(String query, int topK) {
+        return searchSemantic(query, topK, null);
+    }
+
+    public List<BlogVectorDocument> searchSemantic(String query, int topK, Long deadline) {
         if (vectorStore.isEmpty()) {
-            loadFromRedisOrReindex();
+            loadFromRedisOrReindex(deadline);
         }
         if (vectorStore.isEmpty()) {
             return List.of();
         }
         Long maxPriceFen = extractMaxBudgetFen(query);
-        double[] queryVec = llmClient.embed(query);
+        double[] queryVec = deadline == null ? llmClient.embed(query) : llmClient.embed(query, deadline);
+        double[] localQueryVec = null;
 
         record ScoredDoc(BlogVectorDocument doc, double score) {
         }
@@ -92,7 +115,16 @@ public class BlogRagService {
             if (maxPriceFen != null && doc.getAvgPrice() != null && doc.getAvgPrice() > maxPriceFen) {
                 continue;
             }
-            double sim = LocalSemanticEmbedder.cosineSimilarity(queryVec, doc.getEmbedding());
+            double[] docVec = doc.getEmbedding();
+            double sim;
+            if (docVec != null && queryVec != null && docVec.length == queryVec.length) {
+                sim = LocalSemanticEmbedder.cosineSimilarity(queryVec, docVec);
+            } else {
+                if (localQueryVec == null) {
+                    localQueryVec = LocalSemanticEmbedder.embed(query);
+                }
+                sim = LocalSemanticEmbedder.cosineSimilarity(localQueryVec, LocalSemanticEmbedder.embed(buildCorpus(doc)));
+            }
             double qualityBonus = ((doc.getScore() == null ? 45 : doc.getScore()) / 50.0) * 0.15
                     + Math.min(0.15, Math.log1p(doc.getLiked() == null ? 0 : doc.getLiked()) * 0.03);
             scored.add(new ScoredDoc(doc, sim + qualityBonus));
@@ -117,7 +149,10 @@ public class BlogRagService {
         return null;
     }
 
-    private void loadFromRedisOrReindex() {
+    private synchronized void loadFromRedisOrReindex(Long deadline) {
+        if (!vectorStore.isEmpty()) {
+            return;
+        }
         if (redisCache != null) {
             try {
                 Map<Object, Object> entries = redisCache.hEntries(
@@ -135,7 +170,7 @@ public class BlogRagService {
                 log.debug("Redis RAG load skipped: {}", ex.getMessage());
             }
         }
-        reindexAllQualityBlogs();
+        reindexAllQualityBlogs(deadline);
     }
 
     private String buildCorpus(BlogVectorDocument doc) {

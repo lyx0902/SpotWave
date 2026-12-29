@@ -7,9 +7,10 @@ import com.spotwave.redis.core.RedisKeyBuild;
 import com.spotwave.redis.core.RedisKeyManage;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -17,9 +18,18 @@ import java.util.concurrent.TimeUnit;
  */
 public class RedisConversationMemory {
 
+    private static final int MAX_LOCAL_SESSIONS = 500;
+
     private final RedisCache redisCache;
     private final WaveAiProperties properties;
-    private final Map<String, List<AiChatMessage>> localFallback = new ConcurrentHashMap<>();
+    private final Map<String, List<AiChatMessage>> localFallback = Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, List<AiChatMessage>> eldest) {
+                    return size() > MAX_LOCAL_SESSIONS;
+                }
+            }
+    );
 
     public RedisConversationMemory(RedisCache redisCache, WaveAiProperties properties) {
         this.redisCache = redisCache;
@@ -41,11 +51,12 @@ public class RedisConversationMemory {
         return new ArrayList<>(localFallback.getOrDefault(key.getRelKey(), List.of()));
     }
 
-    public void appendTurn(String userKey, String sessionId, String userText, String assistantText) {
+    public void appendTurn(String userKey, String sessionId, String userText, String assistantText, String provider, String model, String fallbackReason) {
         List<AiChatMessage> history = getHistory(userKey, sessionId);
         long now = System.currentTimeMillis();
         history.add(AiChatMessage.builder().role("user").content(userText).timestamp(now).build());
-        history.add(AiChatMessage.builder().role("assistant").content(assistantText).timestamp(now + 1).build());
+        history.add(AiChatMessage.builder().role("assistant").content(assistantText)
+                .provider(provider).model(model).fallbackReason(fallbackReason).timestamp(now + 1).build());
 
         int maxMessages = Math.max(2, properties.getMaxHistoryRounds() * 2);
         if (history.size() > maxMessages) {

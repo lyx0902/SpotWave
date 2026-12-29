@@ -18,6 +18,7 @@ public class AiChatResponseVo implements Serializable {
     @Serial
     private static final long serialVersionUID = 1L;
 
+    private String fallbackReason;
     private String sessionId;
     private String reply;
     private String provider;

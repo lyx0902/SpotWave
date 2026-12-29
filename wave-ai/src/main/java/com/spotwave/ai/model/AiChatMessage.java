@@ -19,5 +19,8 @@ public class AiChatMessage implements Serializable {
 
     private String role;
     private String content;
+    private String fallbackReason;
+    private String provider;
+    private String model;
     private Long timestamp;
 }

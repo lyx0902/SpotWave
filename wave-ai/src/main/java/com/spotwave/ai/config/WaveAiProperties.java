@@ -33,6 +33,7 @@ public class WaveAiProperties {
     private int userRateLimitPerMinute = 20;
     private int ragTopK = 4;
     private int timeoutSeconds = 20;
+    private int totalTimeoutSeconds = 50;
 
     public String resolveBaseUrl() {
         if (baseUrl != null && !baseUrl.isBlank()) {

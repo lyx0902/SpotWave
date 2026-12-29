@@ -9,10 +9,10 @@ import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
 
-import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * AOP governance aspect recording latency, tools called, RAG hits, and failure audit logs for AI calls (U6).
@@ -21,8 +21,11 @@ import java.util.concurrent.TimeUnit;
 @Aspect
 public class AiAuditAspect {
 
+    private static final int MAX_AUDIT_RECORDS = 300;
+
     private final MeterRegistry meterRegistry;
-    private final List<String> auditRecords = new CopyOnWriteArrayList<>();
+    private final ConcurrentLinkedDeque<String> auditRecords = new ConcurrentLinkedDeque<>();
+    private final AtomicInteger auditSize = new AtomicInteger(0);
 
     public AiAuditAspect(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
@@ -33,10 +36,17 @@ public class AiAuditAspect {
         long start = System.nanoTime();
         String outcome = "success";
         String tools = "[]";
+        String reason = "none";
+        String source = "-";
         try {
             Object res = joinPoint.proceed();
-            if (res instanceof AiChatResponseVo vo && vo.getToolsInvoked() != null) {
-                tools = vo.getToolsInvoked().toString();
+            if (res instanceof AiChatResponseVo vo) {
+                if (vo.getToolsInvoked() != null) tools = vo.getToolsInvoked().toString();
+                source = vo.getProvider() + "/" + vo.getModel();
+                if (vo.getFallbackReason() != null) {
+                    reason = vo.getFallbackReason();
+                    outcome = "NO_KEY".equals(reason) ? "local" : "fallback";
+                }
             }
             return res;
         } catch (Throwable ex) {
@@ -45,11 +55,13 @@ public class AiAuditAspect {
         } finally {
             long elapsedNanos = System.nanoTime() - start;
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(elapsedNanos);
-            String entry = String.format("[SPOTWAVE-AI-AUDIT] action=%s outcome=%s latencyMs=%d tools=%s",
-                    auditLog.action(), outcome, elapsedMs, tools);
-            auditRecords.add(entry);
-            if (auditRecords.size() > 300) {
-                auditRecords.remove(0);
+            String entry = String.format("[SPOTWAVE-AI-AUDIT] action=%s outcome=%s latencyMs=%d source=%s fallback=%s tools=%s",
+                    auditLog.action(), outcome, elapsedMs, source, reason, tools).replaceAll("[\\r\\n]", "_");
+            auditRecords.addLast(entry);
+            if (auditSize.incrementAndGet() > MAX_AUDIT_RECORDS) {
+                if (auditRecords.pollFirst() != null) {
+                    auditSize.decrementAndGet();
+                }
             }
             log.info(entry);
 
@@ -69,6 +81,6 @@ public class AiAuditAspect {
     }
 
     public List<String> getRecentAuditRecords() {
-        return Collections.unmodifiableList(auditRecords);
+        return List.copyOf(auditRecords);
     }
 }
